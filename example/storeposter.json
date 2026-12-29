@@ -1,0 +1,23 @@
+{
+  "output": "out",
+  "devices": ["iphone-6.9", "ipad-13"],
+  "locales": ["en", "de"],
+  "background": ["#6d5dfc", "#241a63"],
+  "text_color": "#ffffff",
+  "shots": [
+    {
+      "name": "01-today",
+      "image": "raw/{locale}/{device}/list.png",
+      "title": { "en": "Small habits, every day", "de": "Kleine Gewohnheiten, jeden Tag" },
+      "subtitle": { "en": "See what is left for today", "de": "Sieh, was heute noch offen ist" }
+    },
+    {
+      "name": "02-progress",
+      "image": "raw/{locale}/{device}/chart.png",
+      "title": { "en": "Watch yourself improve", "de": "Sieh dir beim Besserwerden zu" },
+      "background": ["#ffd166", "#ff8c61"],
+      "text_color": "#2b1a10",
+      "text_position": "bottom"
+    }
+  ]
+}

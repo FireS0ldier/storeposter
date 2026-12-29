@@ -1,0 +1,135 @@
+/// The `storeposter.json` format and its validation.
+namespace storeposter
+
+/// One App Store screenshot size, in pixels (portrait).
+pub struct Device {
+    pub id: str,
+    pub label: str,
+    pub width: u32,
+    pub height: u32,
+    /// Corner radius of the drawn device, as a share of its width.
+    pub corner: f64,
+}
+
+/// Every size this version can render.
+pub fn devices() -> Vec<Device> {
+    [
+        Device { id: "iphone-6.9", label: "iPhone 6.9-inch", width: 1320, height: 2868, corner: 0.145 },
+        Device { id: "iphone-6.5", label: "iPhone 6.5-inch", width: 1284, height: 2778, corner: 0.13 },
+        Device { id: "ipad-13", label: "iPad 13-inch", width: 2064, height: 2752, corner: 0.035 },
+    ]
+}
+
+/// Looks up a device by its id.
+pub fn find_device(id: str) -> Option<Device> {
+    for d in devices() {
+        if d.id == id { return .Some(d.clone()) }
+    }
+    .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Shot {
+    pub name: str,
+    /// Path to the raw screenshot; `{locale}` and `{device}` are filled in.
+    pub image: str,
+    pub title: Map<str, str>,
+    pub subtitle: Option<Map<str, str>> = .None,
+    pub background: Option<Vec<str>> = .None,
+    pub text_color: Option<str> = .None,
+    /// `top` (default) or `bottom`.
+    pub text_position: Option<str> = .None,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Config {
+    pub output: Option<str> = .None,
+    pub font: Option<str> = .None,
+    pub font_index: Option<u32> = .None,
+    pub devices: Vec<str>,
+    pub locales: Vec<str>,
+    pub background: Option<Vec<str>> = .None,
+    pub text_color: Option<str> = .None,
+    pub shots: Vec<Shot>,
+}
+
+/// An RGB color.
+@derive(Copy, Eq, Show)
+pub struct Rgb { pub r: u8, pub g: u8, pub b: u8 }
+
+priv fn hex_digit(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10) }
+    if c >= 'A' && c <= 'F' { return .Some(c - 'A' + 10) }
+    .None
+}
+
+/// Parses `#rrggbb`.
+pub fn parse_color(text: str) -> Option<Rgb> {
+    if text.len() != 7 || text.byte(0) != '#' { return .None }
+    let v: Vec<u8> = []
+    for i in 1..7 {
+        let .Some(d) = hex_digit(text.byte(i)) else { return .None }
+        v.push(d)
+    }
+    .Some(Rgb { r: v[0] * 16 + v[1], g: v[2] * 16 + v[3], b: v[4] * 16 + v[5] })
+}
+
+priv fn safe_name(name: str) -> bool {
+    !name.is_empty() && !name.contains("/") && !name.contains("\\") && !name.starts_with(".")
+}
+
+priv fn check_colors(where_: str, colors: Vec<str>, mut out: Vec<str>) {
+    if colors.len() == 0 || colors.len() > 2 {
+        out.push("$where_: background needs one or two colors")
+    }
+    for c in colors {
+        if parse_color(c).is_none() { out.push("$where_: \"$c\" is not a #rrggbb color") }
+    }
+}
+
+priv fn check_text_color(where_: str, color: Option<str>, mut out: Vec<str>) {
+    if color is .Some(c) {
+        if parse_color(c).is_none() { out.push("$where_: \"$c\" is not a #rrggbb color") }
+    }
+}
+
+/// Every problem in `c`, one line each. An empty list means the config is usable.
+pub fn validate(c: Config) -> Vec<str> {
+    let out: Vec<str> = []
+    if c.devices.len() == 0 { out.push("devices: list at least one device") }
+    if c.locales.len() == 0 { out.push("locales: list at least one locale") }
+    if c.shots.len() == 0 { out.push("shots: list at least one screenshot") }
+    for d in c.devices {
+        if find_device(d).is_none() {
+            out.push("devices: unknown device \"$d\" (run `storeposter devices`)")
+        }
+    }
+    for l in c.locales {
+        if !safe_name(l) { out.push("locales: \"$l\" is not a usable folder name") }
+    }
+    if c.background is .Some(b) { check_colors("config", b, mut out) }
+    check_text_color("config", c.text_color, mut out)
+    let seen: Set<str> = Set.new()
+    for s in c.shots {
+        let name = s.name.clone()
+        if !safe_name(name) { out.push("shots: \"$name\" is not a usable file name") }
+        if !seen.insert(name.clone()) { out.push("$name: this name is used twice") }
+        for l in c.locales {
+            if !s.title.contains(l) { out.push("$name: no title for locale \"$l\"") }
+            if s.subtitle is .Some(sub) {
+                if !sub.contains(l) { out.push("$name: no subtitle for locale \"$l\"") }
+            }
+        }
+        if s.background is .Some(b) { check_colors(name, b, mut out) }
+        check_text_color(name, s.text_color, mut out)
+        if s.text_position is .Some(p) {
+            if p != "top" && p != "bottom" {
+                out.push("$name: text_position must be \"top\" or \"bottom\"")
+            }
+        }
+    }
+    out
+}

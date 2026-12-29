@@ -1,0 +1,187 @@
+/// Text measuring, wrapping and conversion to SVG path data.
+namespace storeposter
+
+/// Text that cannot be drawn with the chosen font.
+pub enum TextError {
+    MissingGlyph { ch: str },
+    TooLong { text: str },
+    Font { message: str },
+}
+
+/// Lines that fit a box, with the size they were fitted at.
+pub struct Fitted {
+    pub lines: Vec<str>,
+    pub size: f64,
+}
+
+priv struct PathSink {
+    out: std.bytes.Bytes,
+    x: f64,
+    y: f64,
+    scale: f64,
+}
+
+/// Appends `v` with two decimals.
+priv fn push_num(mut out: std.bytes.Bytes, v: f64) {
+    let n = std.f64.round(v * 100.0).to_i64()
+    if n < 0 { out.push_byte('-') }
+    let a = std.f64.abs(std.f64.round(v * 100.0)).to_u64()
+    out.push_u64(a / 100)
+    let frac = a % 100
+    out.push_byte('.')
+    if frac < 10 { out.push_byte('0') }
+    out.push_u64(frac)
+    out.push_byte(' ')
+}
+
+priv fn PathSink.point(mut s: PathSink, x: f32, y: f32) {
+    push_num(mut s.out, s.x + x.to_f64() * s.scale)
+    push_num(mut s.out, s.y - y.to_f64() * s.scale)
+}
+
+impl text.font.OutlineSink for PathSink {
+    fn move_to(mut sink: PathSink, x: f32, y: f32) {
+        sink.out.push_str("M")
+        sink.point(x, y)
+    }
+    fn line_to(mut sink: PathSink, x: f32, y: f32) {
+        sink.out.push_str("L")
+        sink.point(x, y)
+    }
+    fn quad_to(mut sink: PathSink, cx: f32, cy: f32, x: f32, y: f32) {
+        sink.out.push_str("Q")
+        sink.point(cx, cy)
+        sink.point(x, y)
+    }
+    fn cubic_to(mut sink: PathSink, c1x: f32, c1y: f32, c2x: f32, c2y: f32, x: f32, y: f32) {
+        sink.out.push_str("C")
+        sink.point(c1x, c1y)
+        sink.point(c2x, c2y)
+        sink.point(x, y)
+    }
+    fn close(mut sink: PathSink) { sink.out.push_str("Z") }
+}
+
+priv fn glyph(face: text.font.Face, cp: u32) -> text.font.GlyphId fails { TextError } {
+    if face.glyph_id(cp) is .Some(g) { return g }
+    let ch = ""
+    if std.text.Char.check(cp) is .Some(c) { std.text.push_char(mut ch, c) }
+    fail TextError.MissingGlyph { ch }
+}
+
+/// Width of `line` in pixels at `size` pixels per em.
+pub fn measure(face: text.font.Face, line: str, size: f64) -> f64 fails { TextError } {
+    let units: i64 = 0
+    let prev: Option<text.font.GlyphId> = .None
+    for c in line.chars() {
+        let cp: u32 = c
+        let g = glyph(face, cp)?
+        if prev is .Some(p) { units += face.kern_advance(p, g).to_i64() }
+        units += face.advance_width(g).to_i64()
+        prev = .Some(g)
+    }
+    units.to_f64() * size / face.metrics().units_per_em.to_f64()
+}
+
+/// Greedy wrapping at spaces; `\n` forces a break.
+pub fn wrap(face: text.font.Face, text: str, size: f64, width: f64) -> Vec<str> fails { TextError } {
+    let out: Vec<str> = []
+    for para in text.lines() {
+        let line = ""
+        for word in para.split(" ") {
+            if word.is_empty() { continue }
+            let next = if line.is_empty() { word.clone() } else { "$line $word" }
+            if !line.is_empty() && measure(face, next, size)? > width {
+                out.push(line.clone())
+                line = word.clone()
+            } else {
+                line = next.clone()
+            }
+        }
+        out.push(line.clone())
+    }
+    out
+}
+
+/// Rewraps `lines` into the narrowest box with the same line count, so no word is left alone.
+priv fn balance(
+    face: text.font.Face,
+    text: str,
+    size: f64,
+    width: f64,
+    lines: Vec<str>,
+) -> Vec<str> fails { TextError } {
+    let best = lines.clone()
+    if lines.len() < 2 { return best }
+    let low = width * 0.4
+    let high = width
+    for _ in 0..12 {
+        let middle = (low + high) / 2.0
+        let tried = wrap(face, text, size, middle)?
+        let ok = tried.len() == lines.len()
+        for l in tried {
+            if measure(face, l, size)? > middle { ok = false }
+        }
+        if ok {
+            best = tried.clone()
+            high = middle
+        } else {
+            low = middle
+        }
+    }
+    best
+}
+
+/// Shrinks from `size` until `text` fits `max_lines` lines of `width` pixels.
+pub fn fit(
+    face: text.font.Face,
+    text: str,
+    size: f64,
+    width: f64,
+    max_lines: u64,
+) -> Fitted fails { TextError } {
+    let current = size
+    while current >= size * 0.4 {
+        let lines = wrap(face, text, current, width)?
+        let ok = lines.len() <= max_lines
+        for l in lines {
+            if measure(face, l, current)? > width { ok = false }
+        }
+        if ok { return Fitted { lines: balance(face, text, current, width, lines)?, size: current } }
+        current = current * 0.96
+    }
+    fail TextError.TooLong { text: text.clone() }
+}
+
+/// SVG path data for `line`, centered on `center_x` with its baseline at `y`.
+pub fn line_path(
+    face: text.font.Face,
+    line: str,
+    size: f64,
+    center_x: f64,
+    y: f64,
+) -> str fails { TextError } {
+    let scale = size / face.metrics().units_per_em.to_f64()
+    let sink = PathSink {
+        out: std.bytes.Bytes.new(),
+        x: center_x - measure(face, line, size)? / 2.0,
+        y,
+        scale,
+    }
+    let scratch = text.font.Scratch.new()
+    let prev: Option<text.font.GlyphId> = .None
+    for c in line.chars() {
+        let cp: u32 = c
+        let g = glyph(face, cp)?
+        if prev is .Some(p) { sink.x += face.kern_advance(p, g).to_f64() * scale }
+        try {
+            face.outline_into(g, mut scratch, mut sink)?
+        } catch {
+            text.font.Error { kind, at } =>
+                fail TextError.Font { message: text.font.Error.message(text.font.Error { kind, at }) },
+        }
+        sink.x += face.advance_width(g).to_f64() * scale
+        prev = .Some(g)
+    }
+    sink.out.to_str() ?? ""
+}

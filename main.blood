@@ -1,0 +1,226 @@
+/// `storeposter`: App Store screenshots from raw simulator screenshots.
+namespace storeposter
+
+const VERSION: str = "0.1.0"
+
+const HELP: str = """
+storeposter: App Store screenshots from raw simulator screenshots
+
+Usage:
+  storeposter init [FILE]      write an example config (default storeposter.json)
+  storeposter check [FILE]     check the config without rendering
+  storeposter render [FILE]    render every device, locale and shot
+  storeposter devices          list the supported sizes
+  storeposter --help | --version
+
+Pictures are written to OUTPUT/LOCALE/DEVICE/NAME.png as opaque PNG files.
+"""
+
+pub const EXAMPLE: str = """
+{
+  "output": "out",
+  "devices": ["iphone-6.9"],
+  "locales": ["en", "de"],
+  "background": ["#4f46e5", "#0f172a"],
+  "text_color": "#ffffff",
+  "shots": [
+    {
+      "name": "01-home",
+      "image": "raw/{locale}/home.png",
+      "title": { "en": "Everything at a glance", "de": "Alles auf einen Blick" },
+      "subtitle": { "en": "Your day on one screen", "de": "Dein Tag auf einem Bildschirm" }
+    }
+  ]
+}
+"""
+
+/// Fonts tried in order when the config names none: path and face index.
+priv fn default_fonts() -> Vec<(str, u32)> {
+    [
+        ("/System/Library/Fonts/Avenir Next.ttc", 0),
+        ("/System/Library/Fonts/Supplemental/Arial Bold.ttf", 0),
+        ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 0),
+        ("/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf", 0),
+        ("C:\\Windows\\Fonts\\arialbd.ttf", 0),
+    ]
+}
+
+/// A message for the user; the program exits with 1.
+pub struct Failure { pub message: str }
+
+priv fn io_message(e: std.sys.IoError) -> str {
+    let why = match e.kind {
+        .NotFound => "not found",
+        .Denied | .NotPermitted => "permission denied",
+        .IsDir => "is a folder",
+        .Exists => "already exists",
+        _ => "could not be read or written",
+    }
+    "${e.path}: $why"
+}
+
+pub fn load_config(path: str) -> Config needs { std.sys.Fs } fails { Failure } {
+    let bytes = try { std.sys.Fs.read(path)? } catch {
+        e => fail Failure { message: io_message(e) },
+    }
+    let c = try { std.json.decode_bytes<Config>(bytes)? } catch {
+        e => fail Failure { message: "$path: ${e.format_in(bytes)}" },
+    }
+    let problems = validate(c)
+    if problems.len() > 0 {
+        fail Failure { message: "$path has problems:\n  ${std.text.join(problems, "\n  ")}" }
+    }
+    c
+}
+
+priv fn beside(config_path: str, p: str) -> str {
+    if p.starts_with("/") { return p.clone() }
+    let dir = std.path.parent(config_path) ?? ""
+    if dir.is_empty() { p.clone() } else { std.path.join(dir, p) }
+}
+
+priv fn load_font(c: Config, config_path: str) -> (Vec<u8>, u32) needs { std.sys.Fs } fails { Failure } {
+    if c.font is .Some(f) {
+        let path = beside(config_path, f)
+        let bytes = try { std.sys.Fs.read(path)? } catch {
+            e => fail Failure { message: "font ${io_message(e)}" },
+        }
+        return (move bytes, c.font_index ?? 0)
+    }
+    for f in default_fonts() {
+        if std.sys.Fs.exists(f.0) ?? false {
+            let bytes = try { std.sys.Fs.read(f.0)? } catch {
+                e => fail Failure { message: "font ${io_message(e)}" },
+            }
+            return (move bytes, f.1)
+        }
+    }
+    fail Failure { message: "no default font found; set \"font\" to a TrueType file" }
+}
+
+priv fn color_or(text: Option<str>, fallback: Rgb) -> Rgb {
+    if text is .Some(t) { return parse_color(t) ?? fallback }
+    fallback
+}
+
+/// The scene for one shot. `c` must have passed `validate`.
+pub fn scene_for(c: Config, s: Shot, d: Device, locale: str) -> Scene {
+    let colors: Vec<str> = ["#4f46e5", "#0f172a"]
+    if c.background is .Some(b) { colors = b.clone() }
+    if s.background is .Some(b) { colors = b.clone() }
+    let top = parse_color(colors[0]) ?? Rgb { r: 0, g: 0, b: 0 }
+    let bottom = parse_color(colors[colors.len() - 1]) ?? top
+    let ink = color_or(s.text_color, color_or(c.text_color, Rgb { r: 255, g: 255, b: 255 }))
+    let subtitle = ""
+    if s.subtitle is .Some(m) { subtitle = m.lookup(locale) ?? "" }
+    Scene {
+        device: d.clone(),
+        title: s.title.lookup(locale) ?? "",
+        subtitle,
+        top,
+        bottom,
+        ink,
+        text_at_bottom: (s.text_position ?? "top") == "bottom",
+    }
+}
+
+priv fn render_message(e: RenderError) -> str {
+    match e {
+        .Picture(message) => message.clone(),
+        .Text(error) => match error {
+            .MissingGlyph(ch) => "the font has no \"$ch\"; choose another font",
+            .TooLong(text) => "this text is too long to fit: \"$text\"",
+            .Font(message) => "font problem: $message",
+        },
+    }
+}
+
+/// Renders everything and returns the number of pictures written.
+pub fn render_all(config_path: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let c = load_config(config_path)?
+    let loaded = load_font(c, config_path)?
+    let face = try { text.font.Face.from_bytes(loaded.0, loaded.1)? } catch {
+        e => fail Failure { message: "font: ${text.font.Error.message(e)}" },
+    }
+    let out_dir = beside(config_path, c.output ?? "out")
+    let done: u64 = 0
+    for locale in c.locales {
+        for id in c.devices {
+            let .Some(d) = find_device(id) else { continue }
+            let dir = "$out_dir/$locale/$id"
+            std.sys.Fs.make_dir_all(dir)?
+            for s in c.shots {
+                let rel = s.image.replace("{locale}", locale).replace("{device}", id)
+                let src = beside(config_path, rel)
+                let bytes = try { std.sys.Fs.read(src)? } catch {
+                    e => fail Failure { message: "${s.name}: ${io_message(e)}" },
+                }
+                let raw = try { image.decode(bytes, image.Caps.default())? } catch {
+                    e => fail Failure { message: "$src: ${image_message(e)}" },
+                }
+                let have = raw.h.to_f64() / raw.w.to_f64()
+                let want = d.height.to_f64() / d.width.to_f64()
+                if std.f64.abs(have / want - 1.0) > 0.05 {
+                    std.sys.Stdio.eprintln("warning: $src has a different shape than ${d.label}")
+                }
+                let pic = try { compose(scene_for(c, s, d, locale), face, raw)? } catch {
+                    e => fail Failure { message: "${s.name} ($locale, $id): ${render_message(e)}" },
+                }
+                let png = try { image.png_encode(pic)? } catch {
+                    e => fail Failure { message: "${s.name}: ${image_message(e)}" },
+                }
+                let target = "$dir/${s.name}.png"
+                std.sys.Fs.write(target, png)?
+                std.sys.Stdio.write_out("$target\n")?
+                done += 1
+            }
+        }
+    }
+    done
+}
+
+priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let verb = if args.len() > 0 { args[0].clone() } else { "--help" }
+    let path = if args.len() > 1 { args[1].clone() } else { "storeposter.json" }
+    if args.len() > 2 { fail Failure { message: "too many arguments; see `storeposter --help`" } }
+    match verb {
+        "--help" | "-h" | "help" => std.sys.Stdio.write_out(HELP)?,
+        "--version" => std.sys.Stdio.write_out("storeposter $VERSION\n")?,
+        "devices" => {
+            for d in devices() {
+                std.sys.Stdio.write_out("${d.id}  ${d.width} x ${d.height}  ${d.label}\n")?
+            }
+        }
+        "init" => {
+            if std.sys.Fs.exists(path)? { fail Failure { message: "$path already exists" } }
+            std.sys.write_text(path, EXAMPLE)?
+            std.sys.Stdio.write_out("wrote $path\n")?
+        }
+        "check" => {
+            let c = load_config(path)?
+            let n = c.shots.len() * c.locales.len() * c.devices.len()
+            std.sys.Stdio.write_out("$path is fine: $n pictures\n")?
+        }
+        "render" => {
+            let n = render_all(path)?
+            std.sys.Stdio.write_out("$n pictures\n")?
+        }
+        _ => fail Failure { message: "unknown command \"$verb\"; see `storeposter --help`" },
+    }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        run(std.os.args())?
+    } catch {
+        Failure { message } => {
+            std.sys.Stdio.eprintln("storeposter: $message")
+            1
+        }
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("storeposter: ${io_message(std.sys.IoError { kind, path })}")
+            1
+        }
+    }
+}

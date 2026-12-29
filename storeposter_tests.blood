@@ -1,0 +1,51 @@
+namespace storeposter
+
+test "the example config is valid" {
+    let c = std.json.decode<Config>(EXAMPLE)?
+    assert validate(c).len() == 0
+    assert c.shots.len() == 1
+}
+
+test "colors" {
+    assert parse_color("#4f46E5") == .Some(Rgb { r: 0x4f, g: 0x46, b: 0xe5 })
+    assert parse_color("4f46e5").is_none()
+    assert parse_color("#4f46eg").is_none()
+    assert parse_color("#fff").is_none()
+    assert parse_color("").is_none()
+}
+
+test "validation names every problem" {
+    let c = std.json.decode<Config>("{\"devices\":[\"iphone-1\"],\"locales\":[\"en\",\"de\"],\"background\":[\"red\"],\"shots\":[{\"name\":\"a\",\"image\":\"a.png\",\"title\":{\"en\":\"A\"}},{\"name\":\"a\",\"image\":\"a.png\",\"title\":{\"en\":\"A\",\"de\":\"A\"},\"text_position\":\"left\"},{\"name\":\"../x\",\"image\":\"a.png\",\"title\":{\"en\":\"A\",\"de\":\"A\"}}]}")?
+    let all = std.text.join(validate(c), "\n")
+    assert all.contains("unknown device \"iphone-1\"")
+    assert all.contains("\"red\" is not a #rrggbb color")
+    assert all.contains("a: no title for locale \"de\"")
+    assert all.contains("a: this name is used twice")
+    assert all.contains("text_position must be")
+    assert all.contains("\"../x\" is not a usable file name")
+}
+
+test "empty lists are refused" {
+    let c = std.json.decode<Config>("{\"devices\":[],\"locales\":[],\"shots\":[]}")?
+    assert validate(c).len() == 3
+}
+
+test "paths are relative to the config file" {
+    assert beside("shots/storeposter.json", "raw/a.png") == "shots/raw/a.png"
+    assert beside("storeposter.json", "raw/a.png") == "raw/a.png"
+    assert beside("shots/storeposter.json", "/tmp/a.png") == "/tmp/a.png"
+}
+
+test "a missing config is reported by name" {
+    provide { std.sys.MemFs } {
+        let message = try { load_config("nope.json")?; "" } catch { Failure { message } => message }
+        assert message == "nope.json: not found"
+    }
+}
+
+test "rounded rectangle distance" {
+    let b = Box2 { x: 0.0, y: 0.0, w: 100.0, h: 100.0, r: 20.0 }
+    assert distance(b, 50.0, 50.0) < 0.0
+    assert distance(b, 0.5, 0.5) > 0.0
+    assert distance(b, 110.0, 50.0) == 10.0
+}

@@ -1,0 +1,7 @@
+Package {
+    name: "storeposter"
+    version: "0.1.0"
+    toolchain: "0.0.26"
+    entry: "storeposter.main"
+    deps: [Dep { name: "image", source: .Blood }, Dep { name: "svg", source: .Blood }, Dep { name: "text.font", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "eef1b76ad783fa2037b15a917104b690b2fa0e91", path: "pkg/text/font" } }]
+}
