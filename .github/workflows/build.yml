@@ -11,9 +11,9 @@ jobs:
       matrix:
         include:
           - { os: macos-15, name: macos-arm64 }
-          # The older Ubuntu keeps the binaries usable on older distributions.
-          - { os: ubuntu-22.04, name: linux-x86_64 }
-          - { os: ubuntu-22.04-arm, name: linux-arm64 }
+          # Blood needs Clang 16 or newer, which Ubuntu 22.04 doesn't have.
+          - { os: ubuntu-24.04, name: linux-x86_64 }
+          - { os: ubuntu-24.04-arm, name: linux-arm64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -32,6 +32,9 @@ jobs:
       - run: blood test
       - run: mkdir -p dist && blood build storeposter.main -o dist/storeposter
       - run: tools/e2e.sh dist/storeposter
+      - name: Show the oldest usable glibc
+        if: runner.os == 'Linux'
+        run: objdump -T dist/storeposter | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -1
       - name: Pack
         run: |
           dir=storeposter-${{ matrix.name }}
