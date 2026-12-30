@@ -24,7 +24,7 @@ sudo install -d /usr/local/bin && sudo install "$name/storeposter" /usr/local/bi
 
 The Mac version needs macOS 15 or newer on Apple silicon. It isn't notarized, so macOS blocks it if you download it with a browser; the `curl` way above works. `SHA256SUMS.txt` in the release holds the checksums.
 
-The Linux versions need glibc 2.35 or newer, and a TrueType font: DejaVu Sans or Liberation Sans is used when it is installed (`fonts-dejavu-core` on Debian and Ubuntu).
+The Linux versions need glibc 2.34 or newer (Ubuntu 22.04, Debian 12, Fedora 35), and a TrueType font: DejaVu Sans or Liberation Sans is used when it is installed (`fonts-dejavu-core` on Debian and Ubuntu).
 
 ## Use
 

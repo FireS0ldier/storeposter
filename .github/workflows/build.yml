@@ -73,3 +73,10 @@ jobs:
             case "$out" in *"no default font found"*) echo "ok: $out" ;; *) echo "$out"; exit 1 ;; esac
             { ${{ matrix.font }}; } > /dev/null 2>&1
             $bin render example/storeposter.json'
+      - name: Keep the pictures for a look
+        if: startsWith(matrix.image, 'debian')
+        uses: actions/upload-artifact@v7
+        with:
+          name: pictures-from-linux
+          path: example/out/*/iphone-6.9/*.png
+          retention-days: 3

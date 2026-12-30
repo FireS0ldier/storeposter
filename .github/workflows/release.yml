@@ -22,6 +22,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: assets
+          pattern: storeposter-*
           merge-multiple: true
       - name: Create the draft
         env:
