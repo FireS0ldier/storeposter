@@ -15,11 +15,13 @@ pub struct Scene {
     pub top: Rgb,
     pub bottom: Rgb,
     pub ink: Rgb,
-    pub text_at_bottom: bool,
+    pub body: Rgb,
+    pub side: Side,
+    /// 1.0 is the usual text size.
+    pub text_scale: f64,
+    /// How much a background picture is darkened, from 0.0 to 1.0.
+    pub dim: f64,
 }
-
-@derive(Copy)
-priv struct Box2 { x: f64, y: f64, w: f64, h: f64, r: f64 }
 
 /// Signed distance from a pixel center to a rounded rectangle; negative inside.
 priv fn distance(b: Box2, px: f64, py: f64) -> f64 {
@@ -38,76 +40,119 @@ priv fn mix(under: u8, over: u8, a: f64) -> u8 {
 
 priv fn hex(c: Rgb) -> str { "rgb(${c.r},${c.g},${c.b})" }
 
-/// Share of the height reserved for text.
-const TEXT_SHARE: f64 = 0.25
+/// Title and subtitle fitted into their area.
+pub struct TextBlock {
+    title: Fitted,
+    sub: Fitted,
+    height: f64,
+}
 
-/// Background and text as an SVG document.
-pub fn scene_svg(s: Scene, face: text.font.Face) -> str fails { TextError } {
-    let w = s.device.width.to_f64()
-    let h = s.device.height.to_f64()
-    let tablet = w / h > 0.6
-    let max_w = w * 0.86
-    let area_h = h * (TEXT_SHARE - 0.055)
-    let m = face.metrics()
-    let em = m.units_per_em.to_f64()
-    let ascent = m.ascent.to_f64() / em
-    let descent = m.descent.to_f64() / em
-    let title_size = w * (if tablet { 0.066 } else { 0.088 })
-    let has_sub = !s.subtitle.is_empty()
-
+/// Fits the text of `s`, or says why it cannot be drawn.
+pub fn fit_text(s: Scene, face: text.font.Face) -> TextBlock fails { TextError } {
+    check_text(face, s.title)?
+    check_text(face, s.subtitle)?
+    let area = text_area(s.device, s.side)
+    let short = short_side(s.device)
+    let long = std.f64.max(s.device.width.to_f64(), s.device.height.to_f64())
+    let wide = short / long > 0.6
+    let size = short * (if wide { 0.066 } else { 0.088 }) * s.text_scale
     // Shrink both texts together until the block fits its area.
     let factor = 1.0
-    let title = fit(face, s.title, title_size, max_w, 3)?
-    let sub = Fitted { lines: [], size: 0.0 }
-    let block = 0.0
     loop {
-        title = fit(face, s.title, title_size * factor, max_w, 3)?
-        block = title.lines.len().to_f64() * title.size * 1.14
-        if has_sub {
-            sub = fit(face, s.subtitle, title_size * 0.5 * factor, max_w, 3)?
-            block += title.size * 0.28 + sub.lines.len().to_f64() * sub.size * 1.3
+        let title = fit(face, s.title, size * factor, area.w, area.max_lines)?
+        let sub = Fitted { lines: [], size: 0.0 }
+        let height = title.lines.len().to_f64() * title.size * 1.14
+        if !s.subtitle.is_empty() {
+            sub = fit(face, s.subtitle, size * 0.5 * factor, area.w, area.max_lines)?
+            height += title.size * 0.28 + sub.lines.len().to_f64() * sub.size * 1.3
         }
-        if block <= area_h { break }
+        if height <= area.h { break TextBlock { title: move title, sub: move sub, height } }
         factor = factor * 0.95
         if factor < 0.4 { fail TextError.TooLong { text: s.title.clone() } }
     }
+}
 
-    let area_top = if s.text_at_bottom { h * (1.0 - TEXT_SHARE) + h * 0.015 } else { h * 0.04 }
-    let y = area_top + (area_h - block) / 2.0
+/// Background and text as an SVG document. Without `backdrop` only the text is drawn.
+pub fn scene_svg(s: Scene, face: text.font.Face, backdrop: bool) -> str fails { TextError } {
+    let area = text_area(s.device, s.side)
+    let m = face.metrics()
+    let em = m.units_per_em.to_f64()
+    let middle = (m.ascent.to_f64() + m.descent.to_f64()) / em
+    let block = fit_text(s, face)?
+    let y = area.y + (area.h - block.height) / 2.0
     let paths = ""
-    for l in title.lines {
-        let base = y + (title.size * 1.14 + (ascent + descent) * title.size) / 2.0
-        paths.push(line_path(face, l, title.size, w / 2.0, base)?)
-        y += title.size * 1.14
+    for l in block.title.lines {
+        let size = block.title.size
+        let x = if area.centered { area.x + (area.w - measure(face, l, size)?) / 2.0 } else { area.x }
+        paths.push(line_path(face, l, size, x, y + (size * 1.14 + middle * size) / 2.0)?)
+        y += size * 1.14
     }
     let sub_paths = ""
-    if has_sub {
-        y += title.size * 0.28
-        for l in sub.lines {
-            let base = y + (sub.size * 1.3 + (ascent + descent) * sub.size) / 2.0
-            sub_paths.push(line_path(face, l, sub.size, w / 2.0, base)?)
-            y += sub.size * 1.3
-        }
+    y += block.title.size * 0.28
+    for l in block.sub.lines {
+        let size = block.sub.size
+        let x = if area.centered { area.x + (area.w - measure(face, l, size)?) / 2.0 } else { area.x }
+        sub_paths.push(line_path(face, l, size, x, y + (size * 1.3 + middle * size) / 2.0)?)
+        y += size * 1.3
     }
     let size = "width=\"${s.device.width}\" height=\"${s.device.height}\""
     let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" $size>"
-    out.push("<defs><linearGradient id=\"g\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\">")
-    out.push("<stop offset=\"0\" stop-color=\"${hex(s.top)}\"/>")
-    out.push("<stop offset=\"1\" stop-color=\"${hex(s.bottom)}\"/></linearGradient></defs>")
-    out.push("<rect $size fill=\"url(#g)\"/>")
+    if backdrop {
+        out.push("<defs><linearGradient id=\"g\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\">")
+        out.push("<stop offset=\"0\" stop-color=\"${hex(s.top)}\"/>")
+        out.push("<stop offset=\"1\" stop-color=\"${hex(s.bottom)}\"/></linearGradient></defs>")
+        out.push("<rect $size fill=\"url(#g)\"/>")
+    }
     out.push("<path fill=\"${hex(s.ink)}\" d=\"$paths\"/>")
-    if has_sub {
+    if !sub_paths.is_empty() {
         out.push("<path fill=\"${hex(s.ink)}\" fill-opacity=\"0.82\" d=\"$sub_paths\"/>")
     }
     out.push("</svg>")
     out
 }
 
+/// The middle of `source` in the shape `w` by `h`, so that scaling it fills the picture.
+priv fn crop_to_shape(source: image.Image, w: u32, h: u32) -> image.Image {
+    let sw = source.w.to_u64()
+    let sh = source.h.to_u64()
+    let tw = w.to_u64()
+    let th = h.to_u64()
+    let cw = std.num.max(std.num.min(sw, sh * tw / th), 1)
+    let ch = std.num.max(std.num.min(sh, sw * th / tw), 1)
+    let left = (sw - cw) / 2
+    let top = (sh - ch) / 2
+    let pixels: Vec<u8> = Vec.with_capacity(cw * ch * 4)
+    for y in 0..ch {
+        let from = ((top + y) * sw + left) * 4
+        for i in from..from + cw * 4 { pixels.push(source.pixels[i]) }
+    }
+    image.Image { w: cw.to_u32(), h: ch.to_u32(), pixels: move pixels }
+}
+
+/// Lays the picture `back`, darkened, under the text on `canvas`. Clear parts show `s.top`.
+priv fn lay_background(mut canvas: image.Image, s: Scene, back: image.Image) fails { image.Error } {
+    let scaled = image.resample(crop_to_shape(back, canvas.w, canvas.h), canvas.w, canvas.h, .Lanczos)?
+    let base: Vec<u8> = [s.top.r, s.top.g, s.top.b]
+    let count = canvas.w.to_u64() * canvas.h.to_u64()
+    for p in 0..count {
+        let at = p * 4
+        let clear = scaled.pixels[at + 3].to_f64() / 255.0
+        let over = canvas.pixels[at + 3].to_f64() / 255.0
+        for i in 0u64..3 {
+            let v = mix(mix(base[i], scaled.pixels[at + i], clear), 0, s.dim)
+            canvas.pixels[at + i] = mix(v, canvas.pixels[at + i], over)
+        }
+        canvas.pixels[at + 3] = 255
+    }
+}
+
 /// Draws the soft shadow, the device body and the clipped screenshot onto `canvas`.
-priv fn draw_device(mut canvas: image.Image, s: Scene, shot: image.Image, body: Box2, screen: Box2) {
+priv fn draw_device(mut canvas: image.Image, s: Scene, shot: image.Image, at_: Placed) {
+    let body = at_.body
+    let screen = at_.screen
     let w = canvas.w.to_u64()
     let h = canvas.h.to_u64()
-    let spread = canvas.w.to_f64() * 0.045
+    let spread = short_side(s.device) * 0.045
     let drop = spread * 0.4
     let shade = Box2 { x: body.x, y: body.y + drop, w: body.w, h: body.h, r: body.r }
     let sx = std.f64.round(screen.x).to_i64()
@@ -130,9 +175,9 @@ priv fn draw_device(mut canvas: image.Image, s: Scene, shot: image.Image, body: 
             g = mix(g, 0, sa)
             b = mix(b, 0, sa)
             let ba = clamp01(0.5 - distance(body, px, py))
-            r = mix(r, 17, ba)
-            g = mix(g, 17, ba)
-            b = mix(b, 20, ba)
+            r = mix(r, s.body.r, ba)
+            g = mix(g, s.body.g, ba)
+            b = mix(b, s.body.b, ba)
             let ix = x.to_i64() - sx
             let iy = y.to_i64() - sy
             if ix >= 0 && iy >= 0 && ix < sw && iy < sh {
@@ -158,37 +203,31 @@ priv fn image_message(e: image.Error) -> str {
     }
 }
 
-/// Renders `s` with the raw screenshot `raw` and returns opaque pixels.
-pub fn compose(s: Scene, face: text.font.Face, raw: image.Image) -> image.Image fails { RenderError } {
-    let doc = try { scene_svg(s, face)? } catch { e => fail RenderError.Text { error: e } }
-    let w = s.device.width.to_f64()
-    let h = s.device.height.to_f64()
+/// Renders `s` around one to three raw screenshots, front one first, and returns opaque pixels.
+pub fn compose(
+    s: Scene,
+    face: text.font.Face,
+    raws: Vec<image.Image>,
+    back: Option<image.Image>,
+) -> image.Image fails { RenderError } {
+    let doc = try { scene_svg(s, face, back.is_none())? } catch { e => fail RenderError.Text { error: e } }
     let surface = try {
         svg.render(std.bytes.of_str(doc), s.device.width.to_u64(), s.device.height.to_u64())?
     } catch { _ => fail RenderError.Picture { message: "could not draw the background" } }
     let canvas = image.Image { w: s.device.width, h: s.device.height, pixels: move surface.pixels }
-
-    let body_w = w * 0.80
-    let bezel = body_w * 0.026
-    let screen_w = std.f64.round(body_w - bezel * 2.0)
-    let screen_h = std.f64.round(screen_w * raw.h.to_f64() / raw.w.to_f64())
-    let body_h = screen_h + bezel * 2.0
-    let room = h * (1.0 - TEXT_SHARE)
-    // A device taller than its room runs off the edge away from the text.
-    let slack = std.f64.max((room - body_h) / 2.0, 0.0)
-    let body_y = if s.text_at_bottom { room - slack - body_h } else { h - room + slack }
-    let radius = body_w * s.device.corner
-    let body = Box2 { x: (w - body_w) / 2.0, y: body_y, w: body_w, h: body_h, r: radius }
-    let screen = Box2 {
-        x: std.f64.round(body.x + bezel),
-        y: std.f64.round(body.y + bezel),
-        w: screen_w,
-        h: screen_h,
-        r: std.f64.max(radius - bezel, 0.0),
+    if back is .Some(b) {
+        try { lay_background(mut canvas, s, b)? } catch {
+            e => fail RenderError.Picture { message: image_message(e) },
+        }
     }
-    let shot = try {
-        image.resample(raw, screen_w.to_u32(), screen_h.to_u32(), .Lanczos)?
-    } catch { e => fail RenderError.Picture { message: image_message(e) } }
-    draw_device(mut canvas, s, shot, body, screen)
+    let spots = place_devices(s.device, s.side, [r.h.to_f64() / r.w.to_f64() for r in raws])
+    // From back to front.
+    for n in 0..raws.len() {
+        let i = raws.len() - 1 - n
+        let shot = try {
+            image.resample(raws[i], spots[i].screen.w.to_u32(), spots[i].screen.h.to_u32(), .Lanczos)?
+        } catch { e => fail RenderError.Picture { message: image_message(e) } }
+        draw_device(mut canvas, s, shot, spots[i])
+    }
     canvas
 }

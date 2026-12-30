@@ -1,0 +1,32 @@
+# Pushing a tag such as v0.1.0 builds everything and prepares a draft release.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+  draft:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compare the tag with the package version
+        run: grep -qF "version: \"${GITHUB_REF_NAME#v}\"" package.blood
+      - uses: actions/download-artifact@v8
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd assets && sha256sum storeposter-*.tar.gz > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          awk -v v="## ${GITHUB_REF_NAME#v}" 'index($0, "## ") == 1 { on = (index($0, v) == 1); next } on' CHANGELOG.md > notes.md
+          test -s notes.md
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "StorePoster ${GITHUB_REF_NAME#v}" --notes-file notes.md assets/*

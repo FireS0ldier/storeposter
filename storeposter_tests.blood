@@ -1,9 +1,110 @@
 namespace storeposter
 
-test "the example config is valid" {
-    let c = std.json.decode<Config>(EXAMPLE)?
+const SMALL: str = "{\"devices\":[\"iphone-6.9\"],\"locales\":[\"en\"],\"shots\":[{\"name\":\"a\",\"image\":\"a.png\",\"title\":{\"en\":\"A\"}}]}"
+
+test "init without questions writes a valid config" {
+    provide { std.sys.MemFs, std.sys.SystemStdio } {
+        init("storeposter.json", false)?
+        let c = load_config("storeposter.json")?
+        assert validate(c).len() == 0
+        assert c.shots.len() == 1
+        assert std.sys.Fs.exists("raw/en")?
+    }
+}
+
+test "init escapes what the user typed" {
+    let titles: Map<str, str> = Map.new()
+    titles.insert("en", "Say \"hi\" \\ now")
+    let shots: Vec<Planned> = [Planned { name: "01-a", image: "raw/a.png", title: titles.clone() }]
+    let text = config_text(Answers { devices: ["mac"], locales: ["en"], color: "#4f46e5", shots: move shots })
+    let c = std.json.decode<Config>(text)?
     assert validate(c).len() == 0
-    assert c.shots.len() == 1
+    assert c.shots[0].title.get("en")? == "Say \"hi\" \\ now"
+}
+
+test "headlines from file names" {
+    assert headline_from("01-my_page") == "My page"
+    assert headline_from("Home") == "Home"
+    assert headline_from("42") == "Your headline"
+}
+
+test "every device id can be found, and turned unless it is wide already" {
+    for d in devices() {
+        assert find_device(d.id).is_some()
+        assert find_device("${d.id}-landscape").is_some() == !d.is_landscape()
+    }
+    let .Some(t) = find_device("iphone-6.9-landscape") else { assert false; return }
+    assert t.width == 2868 && t.height == 1320
+    assert find_device("iphone-6.9-landscape-landscape").is_none()
+}
+
+test "characters that would be drawn wrongly are refused" {
+    for cp in [0x05D0u32, 0x0627, 0x0928, 0x0E01, 0x1780, 0x0301, 0x200D, 0xFE0F, 0x00AD, 0xFEFB] {
+        assert unsupported(cp).is_some()
+    }
+    for cp in [0x41u32, 0xE4, 0xDF, 0x0141, 0x0416, 0x03A9, 0x4E2D, 0x3042, 0xAC00, 0x2019, 0x20AC, 0x00A0] {
+        assert unsupported(cp).is_none()
+    }
+    assert describe(0x0301) == "U+0301"
+    assert describe(0xE4) == "ä"
+}
+
+test "Japanese breaks between characters but not before a full stop" {
+    let all = pieces("今日「も」良い。")
+    assert std.text.join([p.text.clone() for p in all], "|") == "今|日|「も」|良|い。"
+    let latin = pieces("one two")
+    assert latin.len() == 2 && latin[1].spaced
+}
+
+test "every device stays inside its side edges in every layout" {
+    let checked: u64 = 0
+    for base in devices() {
+        for id in [base.id.clone(), "${base.id}-landscape"] {
+            let .Some(d) = find_device(id) else { continue }
+            let sides: Vec<Side> = if d.is_landscape() { [.Top, .Bottom, .Left, .Right] } else { [.Top, .Bottom] }
+            for side in sides {
+                for aspect in [0.46f64, 0.625, 1.33, 2.17] {
+                    for n in 1u64..=3 {
+                        let aspects: Vec<f64> = Vec.filled(n, aspect)
+                        let area = text_area(d, side)
+                        for p in place_devices(d, side, aspects) {
+                            checked += 1
+                            assert p.body.x >= 0.0 && p.body.x + p.body.w <= d.width.to_f64()
+                            // Text and devices never overlap.
+                            match side {
+                                .Top => assert p.body.y >= area.y + area.h,
+                                .Bottom => assert p.body.y + p.body.h <= area.y,
+                                .Left => assert p.body.x >= area.x + area.w,
+                                .Right => assert p.body.x + p.body.w <= area.x,
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert checked > 0
+}
+
+test "choices are checked" {
+    let c = std.json.decode<Config>(SMALL.replace("\"shots\"", "\"text_position\":\"left\",\"text_size\":\"huge\",\"background_dim\":2,\"device_color\":\"red\",\"locale_fonts\":{\"ja\":{\"file\":\"a.ttf\"}},\"shots\""))?
+    let all = std.text.join(validate(c), "\n")
+    assert all.contains("needs landscape devices only")
+    assert all.contains("text_size must be")
+    assert all.contains("background_dim must be")
+    assert all.contains("\"red\" is not a #rrggbb color")
+    assert all.contains("\"ja\" is not in locales")
+    let both = std.json.decode<Config>(SMALL.replace("\"image\"", "\"images\":[\"b.png\"],\"image\""))?
+    assert validate(both).len() == 1
+    let many = std.json.decode<Config>(SMALL.replace("\"image\":\"a.png\"", "\"images\":[\"1\",\"2\",\"3\",\"4\"]"))?
+    assert validate(many).len() == 1
+}
+
+test "a shot's own colors win over a shared background picture" {
+    let c = std.json.decode<Config>(SMALL.replace("\"shots\"", "\"background_image\":\"bg.png\",\"shots\""))?
+    assert background_picture(c, c.shots[0]) == .Some("bg.png")
+    let own = std.json.decode<Config>(SMALL.replace("\"shots\"", "\"background_image\":\"bg.png\",\"shots\"").replace("\"image\"", "\"background\":[\"#000000\"],\"image\""))?
+    assert background_picture(own, own.shots[0]).is_none()
 }
 
 test "colors" {
@@ -15,7 +116,7 @@ test "colors" {
 }
 
 test "validation names every problem" {
-    let c = std.json.decode<Config>("{\"devices\":[\"iphone-1\"],\"locales\":[\"en\",\"de\"],\"background\":[\"red\"],\"shots\":[{\"name\":\"a\",\"image\":\"a.png\",\"title\":{\"en\":\"A\"}},{\"name\":\"a\",\"image\":\"a.png\",\"title\":{\"en\":\"A\",\"de\":\"A\"},\"text_position\":\"left\"},{\"name\":\"../x\",\"image\":\"a.png\",\"title\":{\"en\":\"A\",\"de\":\"A\"}}]}")?
+    let c = std.json.decode<Config>("{\"devices\":[\"iphone-1\"],\"locales\":[\"en\",\"de\"],\"background\":[\"red\"],\"shots\":[{\"name\":\"a\",\"image\":\"a.png\",\"title\":{\"en\":\"A\"}},{\"name\":\"a\",\"image\":\"a.png\",\"title\":{\"en\":\"A\",\"de\":\"A\"},\"text_position\":\"middle\"},{\"name\":\"../x\",\"image\":\"a.png\",\"title\":{\"en\":\"A\",\"de\":\"A\"}}]}")?
     let all = std.text.join(validate(c), "\n")
     assert all.contains("unknown device \"iphone-1\"")
     assert all.contains("\"red\" is not a #rrggbb color")

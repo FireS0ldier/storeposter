@@ -18,6 +18,13 @@
       "background": ["#ffd166", "#ff8c61"],
       "text_color": "#2b1a10",
       "text_position": "bottom"
+    },
+    {
+      "name": "03-together",
+      "images": ["raw/{locale}/{device}/list.png", "raw/{locale}/{device}/chart.png"],
+      "title": { "en": "Plan and progress in one app", "de": "Plan und Fortschritt in einer App" },
+      "background": ["#0f766e", "#042f2e"],
+      "device_color": "#e7e5e4"
     }
   ]
 }

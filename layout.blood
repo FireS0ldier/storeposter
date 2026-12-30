@@ -1,0 +1,131 @@
+/// Where text and devices go on a picture. Pure geometry, no pixels.
+namespace storeposter
+
+/// A rounded rectangle.
+@derive(Copy)
+priv struct Box2 { x: f64, y: f64, w: f64, h: f64, r: f64 }
+
+/// The area reserved for text.
+@derive(Copy)
+priv struct TextArea {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    centered: bool,
+    max_lines: u64,
+}
+
+/// One drawn device: its body and the screen inside.
+priv struct Placed { body: Box2, screen: Box2 }
+
+/// Share of the height reserved for text above or below the device.
+const TEXT_SHARE: f64 = 0.25
+/// Width of the frame around the screen, as a share of the short side.
+const BEZEL: f64 = 0.026
+/// At least this share of a device stays on the picture.
+const VISIBLE: f64 = 0.65
+
+priv fn short_side(d: Device) -> f64 { std.f64.min(d.width.to_f64(), d.height.to_f64()) }
+
+priv fn text_area(d: Device, side: Side) -> TextArea {
+    let w = d.width.to_f64()
+    let h = d.height.to_f64()
+    let band = h * (TEXT_SHARE - 0.055)
+    match side {
+        .Top => TextArea { x: w * 0.07, y: h * 0.04, w: w * 0.86, h: band, centered: true, max_lines: 3 },
+        .Bottom => TextArea {
+            x: w * 0.07,
+            y: h * (1.0 - TEXT_SHARE) + h * 0.015,
+            w: w * 0.86,
+            h: band,
+            centered: true,
+            max_lines: 3,
+        },
+        .Left => TextArea { x: w * 0.06, y: h * 0.1, w: w * 0.34, h: h * 0.8, centered: false, max_lines: 6 },
+        .Right => TextArea { x: w * 0.6, y: h * 0.1, w: w * 0.34, h: h * 0.8, centered: false, max_lines: 6 },
+    }
+}
+
+/// Height of a device body of width 1 around a screen `aspect` times as high as wide.
+priv fn body_height(aspect: f64) -> f64 {
+    if aspect >= 1.0 { return (1.0 - 2.0 * BEZEL) * aspect + 2.0 * BEZEL }
+    aspect / (1.0 - 2.0 * BEZEL + 2.0 * BEZEL * aspect)
+}
+
+/// A device body with its top left corner at `x`, `y`; the screen lands on whole pixels.
+priv fn placed(x: f64, y: f64, width: f64, aspect: f64, corner: f64) -> Placed {
+    let short = std.f64.min(width, width * body_height(aspect))
+    let bezel = short * BEZEL
+    let screen_w = std.f64.max(std.f64.round(width - bezel * 2.0), 1.0)
+    let screen_h = std.f64.max(std.f64.round(screen_w * aspect), 1.0)
+    let radius = short * corner
+    Placed {
+        body: Box2 { x, y, w: width, h: screen_h + bezel * 2.0, r: radius },
+        screen: Box2 {
+            x: std.f64.round(x + bezel),
+            y: std.f64.round(y + bezel),
+            w: screen_w,
+            h: screen_h,
+            r: std.f64.max(radius - bezel, 0.0),
+        },
+    }
+}
+
+/// Offset and width of each device in a group whose front device is 1 wide.
+priv fn group(aspects: Vec<f64>) -> Vec<Box2> {
+    let at: Vec<Box2> = []
+    let front = body_height(aspects[0])
+    // Wide devices hide more of each other, so they are staggered further.
+    let step = if aspects[0] >= 1.0 { front * 0.09 } else { front * 0.4 }
+    match aspects.len() {
+        1 => at.push(Box2 { x: 0.0, y: 0.0, w: 1.0, h: front, r: 0.0 }),
+        2 => {
+            at.push(Box2 { x: 0.0, y: step, w: 1.0, h: front, r: 0.0 })
+            at.push(Box2 { x: 0.58, y: 0.0, w: 1.0, h: body_height(aspects[1]), r: 0.0 })
+        }
+        _ => {
+            at.push(Box2 { x: 0.42, y: 0.0, w: 1.0, h: front, r: 0.0 })
+            at.push(Box2 { x: 0.0, y: step, w: 0.84, h: 0.84 * body_height(aspects[1]), r: 0.0 })
+            at.push(Box2 { x: 1.0, y: step, w: 0.84, h: 0.84 * body_height(aspects[2]), r: 0.0 })
+        }
+    }
+    at
+}
+
+/// Places one to three devices, front one first. `aspects` are height by width of the screens.
+priv fn place_devices(d: Device, side: Side, aspects: Vec<f64>) -> Vec<Placed> {
+    let w = d.width.to_f64()
+    let h = d.height.to_f64()
+    let units = group(aspects)
+    let unit_w = 0.0
+    let unit_h = 0.0
+    for u in units {
+        unit_w = std.f64.max(unit_w, u.x + u.w)
+        unit_h = std.f64.max(unit_h, u.y + u.h)
+    }
+    let beside_text = side == Side.Left || side == Side.Right
+    let room = h * (1.0 - TEXT_SHARE)
+    let max_w = if beside_text { w * 0.5 } else if units.len() == 1 { w * 0.80 } else { w * 0.92 }
+    let max_h = if beside_text { h * 0.86 } else { room / VISIBLE }
+    let scale = std.f64.min(max_w / unit_w, max_h / unit_h)
+    let total = unit_h * scale
+    // A device taller than its room runs off the edge away from the text.
+    let slack = std.f64.max((room - total) / 2.0, 0.0)
+    let left = match side {
+        .Top | .Bottom => (w - unit_w * scale) / 2.0,
+        .Left => w * 0.7 - unit_w * scale / 2.0,
+        .Right => w * 0.3 - unit_w * scale / 2.0,
+    }
+    let top = match side {
+        .Top => h - room + slack,
+        .Bottom => room - slack - total,
+        .Left | .Right => (h - total) / 2.0,
+    }
+    let out: Vec<Placed> = []
+    for i in 0..units.len() {
+        let u = units[i]
+        out.push(placed(left + u.x * scale, top + u.y * scale, u.w * scale, aspects[i], d.corner))
+    }
+    out
+}

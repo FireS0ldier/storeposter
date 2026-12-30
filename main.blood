@@ -4,34 +4,17 @@ namespace storeposter
 const VERSION: str = "0.1.0"
 
 const HELP: str = """
-storeposter: App Store screenshots from raw simulator screenshots
+storeposter: store screenshots from raw simulator screenshots
 
 Usage:
-  storeposter init [FILE]      write an example config (default storeposter.json)
-  storeposter check [FILE]     check the config without rendering
+  storeposter init [FILE]      ask a few questions and write a config
+  storeposter check [FILE]     look for mistakes in config, pictures and texts
   storeposter render [FILE]    render every device, locale and shot
   storeposter devices          list the supported sizes
   storeposter --help | --version
 
+FILE is storeposter.json by default. `init --defaults` asks nothing.
 Pictures are written to OUTPUT/LOCALE/DEVICE/NAME.png as opaque PNG files.
-"""
-
-pub const EXAMPLE: str = """
-{
-  "output": "out",
-  "devices": ["iphone-6.9"],
-  "locales": ["en", "de"],
-  "background": ["#4f46e5", "#0f172a"],
-  "text_color": "#ffffff",
-  "shots": [
-    {
-      "name": "01-home",
-      "image": "raw/{locale}/home.png",
-      "title": { "en": "Everything at a glance", "de": "Alles auf einen Blick" },
-      "subtitle": { "en": "Your day on one screen", "de": "Dein Tag auf einem Bildschirm" }
-    }
-  ]
-}
 """
 
 /// Fonts tried in order when the config names none: path and face index.
@@ -39,9 +22,17 @@ priv fn default_fonts() -> Vec<(str, u32)> {
     [
         ("/System/Library/Fonts/Avenir Next.ttc", 0),
         ("/System/Library/Fonts/Supplemental/Arial Bold.ttf", 0),
+        // Debian and Ubuntu, Fedora, Arch, openSUSE
         ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 0),
+        ("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf", 0),
+        ("/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf", 0),
+        ("/usr/share/fonts/liberation-sans-fonts/LiberationSans-Bold.ttf", 0),
+        ("/usr/share/fonts/liberation-sans/LiberationSans-Bold.ttf", 0),
+        ("/usr/share/fonts/TTF/DejaVuSans-Bold.ttf", 0),
+        ("/usr/share/fonts/liberation/LiberationSans-Bold.ttf", 0),
         ("/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf", 0),
-        ("C:\\Windows\\Fonts\\arialbd.ttf", 0),
+        ("/usr/share/fonts/truetype/DejaVuSans-Bold.ttf", 0),
+        ("/usr/share/fonts/truetype/LiberationSans-Bold.ttf", 0),
     ]
 }
 
@@ -79,28 +70,54 @@ priv fn beside(config_path: str, p: str) -> str {
     if dir.is_empty() { p.clone() } else { std.path.join(dir, p) }
 }
 
-priv fn load_font(c: Config, config_path: str) -> (Vec<u8>, u32) needs { std.sys.Fs } fails { Failure } {
-    if c.font is .Some(f) {
-        let path = beside(config_path, f)
-        let bytes = try { std.sys.Fs.read(path)? } catch {
-            e => fail Failure { message: "font ${io_message(e)}" },
-        }
-        return (move bytes, c.font_index ?? 0)
-    }
-    for f in default_fonts() {
-        if std.sys.Fs.exists(f.0) ?? false {
-            let bytes = try { std.sys.Fs.read(f.0)? } catch {
-                e => fail Failure { message: "font ${io_message(e)}" },
-            }
-            return (move bytes, f.1)
-        }
-    }
-    fail Failure { message: "no default font found; set \"font\" to a TrueType file" }
+priv fn read_font(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Failure } {
+    try { std.sys.Fs.read(path)? } catch { e => fail Failure { message: "font ${io_message(e)}" } }
 }
 
-priv fn color_or(text: Option<str>, fallback: Rgb) -> Rgb {
-    if text is .Some(t) { return parse_color(t) ?? fallback }
-    fallback
+/// The bytes and face index of the font for `locale`.
+priv fn load_font(c: Config, config_path: str, locale: str) -> (Vec<u8>, u32) needs { std.sys.Fs } fails { Failure } {
+    if c.locale_fonts is .Some(fonts) {
+        if fonts.get_view(locale) is .Some(f) {
+            return (read_font(beside(config_path, f.file))?, f.index ?? 0)
+        }
+    }
+    if c.font is .Some(f) { return (read_font(beside(config_path, f))?, c.font_index ?? 0) }
+    for f in default_fonts() {
+        if std.sys.Fs.exists(f.0) ?? false { return (read_font(f.0)?, f.1) }
+    }
+    fail Failure {
+        message: "no default font found; install DejaVu Sans (Debian and Ubuntu: fonts-dejavu-core) or set \"font\" to a TrueType file",
+    }
+}
+
+priv fn open_face(loaded: (Vec<u8>, u32)) -> text.font.Face from { loaded } fails { Failure } {
+    try { text.font.Face.from_bytes(loaded.0, loaded.1)? } catch {
+        e => fail Failure { message: "font: ${text.font.Error.message(e)}" },
+    }
+}
+
+priv fn load_image(what: str, path: str) -> image.Image needs { std.sys.Fs } fails { Failure } {
+    let bytes = try { std.sys.Fs.read(path)? } catch {
+        e => fail Failure { message: "$what: ${io_message(e)}" },
+    }
+    try { image.decode(bytes, image.Caps.default())? } catch {
+        e => fail Failure { message: "$path: ${image_message(e)}" },
+    }
+}
+
+/// The value of the shot, else of the config, else `fallback`.
+priv fn pick(shot: Option<str>, config: Option<str>, fallback: str) -> str {
+    if shot is .Some(v) { return v.clone() }
+    if config is .Some(v) { return v.clone() }
+    fallback.clone()
+}
+
+/// The background picture of `s`. Colors set on the shot win over a picture set for all shots.
+priv fn background_picture(c: Config, s: Shot) -> Option<str> {
+    if s.background_image is .Some(p) { return .Some(p.clone()) }
+    if s.background.is_some() { return .None }
+    if c.background_image is .Some(p) { return .Some(p.clone()) }
+    .None
 }
 
 /// The scene for one shot. `c` must have passed `validate`.
@@ -108,62 +125,92 @@ pub fn scene_for(c: Config, s: Shot, d: Device, locale: str) -> Scene {
     let colors: Vec<str> = ["#4f46e5", "#0f172a"]
     if c.background is .Some(b) { colors = b.clone() }
     if s.background is .Some(b) { colors = b.clone() }
-    let top = parse_color(colors[0]) ?? Rgb { r: 0, g: 0, b: 0 }
-    let bottom = parse_color(colors[colors.len() - 1]) ?? top
-    let ink = color_or(s.text_color, color_or(c.text_color, Rgb { r: 255, g: 255, b: 255 }))
+    let black = Rgb { r: 0, g: 0, b: 0 }
+    let top = parse_color(colors[0]) ?? black
     let subtitle = ""
     if s.subtitle is .Some(m) { subtitle = m.lookup(locale) ?? "" }
+    let usual = if d.is_landscape() { "left" } else { "top" }
     Scene {
         device: d.clone(),
         title: s.title.lookup(locale) ?? "",
         subtitle,
         top,
-        bottom,
-        ink,
-        text_at_bottom: (s.text_position ?? "top") == "bottom",
+        bottom: parse_color(colors[colors.len() - 1]) ?? top,
+        ink: parse_color(pick(s.text_color, c.text_color, "#ffffff")) ?? black,
+        body: parse_color(pick(s.device_color, c.device_color, "#111114")) ?? black,
+        side: parse_side(pick(s.text_position, c.text_position, usual)) ?? Side.Top,
+        text_scale: parse_text_size(pick(s.text_size, c.text_size, "medium")) ?? 1.0,
+        dim: s.background_dim ?? (c.background_dim ?? 0.0),
+    }
+}
+
+priv fn text_message(e: TextError) -> str {
+    match e {
+        .MissingGlyph(ch) => "the font has no \"$ch\"; choose another font",
+        .Unsupported { ch, why } => "cannot draw \"$ch\": $why",
+        .TooLong(text) => "this text is too long to fit: \"$text\"",
+        .Font(message) => "font problem: $message",
     }
 }
 
 priv fn render_message(e: RenderError) -> str {
     match e {
         .Picture(message) => message.clone(),
-        .Text(error) => match error {
-            .MissingGlyph(ch) => "the font has no \"$ch\"; choose another font",
-            .TooLong(text) => "this text is too long to fit: \"$text\"",
-            .Font(message) => "font problem: $message",
-        },
+        .Text(error) => text_message(error),
     }
+}
+
+/// Reads the raw screenshots of `s`, and warns about shapes that cannot come from `d`.
+priv fn load_sources(
+    s: Shot,
+    d: Device,
+    config_path: str,
+    locale: str,
+) -> Vec<image.Image> needs { std.sys.Fs, std.sys.Stdio } fails { Failure } {
+    let out: Vec<image.Image> = []
+    for source in s.sources() {
+        let path = beside(config_path, source.replace("{locale}", locale).replace("{device}", d.id))
+        let raw = load_image(s.name, path)?
+        let have = raw.h.to_f64() / raw.w.to_f64()
+        let want = d.height.to_f64() / d.width.to_f64()
+        if d.same_shape && std.f64.abs(have / want - 1.0) > 0.05 && std.f64.abs(have * want - 1.0) > 0.05 {
+            std.sys.Stdio.eprintln("warning: $path has a different shape than ${d.label}")
+        }
+        out.push(move raw)
+    }
+    out
+}
+
+priv fn load_background(
+    c: Config,
+    s: Shot,
+    d: Device,
+    config_path: str,
+    locale: str,
+) -> Option<image.Image> needs { std.sys.Fs } fails { Failure } {
+    if background_picture(c, s) is .Some(p) {
+        let path = beside(config_path, p.replace("{locale}", locale).replace("{device}", d.id))
+        return .Some(load_image("background_image", path)?)
+    }
+    .None
 }
 
 /// Renders everything and returns the number of pictures written.
 pub fn render_all(config_path: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError } {
     let c = load_config(config_path)?
-    let loaded = load_font(c, config_path)?
-    let face = try { text.font.Face.from_bytes(loaded.0, loaded.1)? } catch {
-        e => fail Failure { message: "font: ${text.font.Error.message(e)}" },
-    }
     let out_dir = beside(config_path, c.output ?? "out")
     let done: u64 = 0
     for locale in c.locales {
+        let loaded = load_font(c, config_path, locale)?
+        let face = open_face(loaded)?
         for id in c.devices {
             let .Some(d) = find_device(id) else { continue }
             let dir = "$out_dir/$locale/$id"
             std.sys.Fs.make_dir_all(dir)?
             for s in c.shots {
-                let rel = s.image.replace("{locale}", locale).replace("{device}", id)
-                let src = beside(config_path, rel)
-                let bytes = try { std.sys.Fs.read(src)? } catch {
-                    e => fail Failure { message: "${s.name}: ${io_message(e)}" },
-                }
-                let raw = try { image.decode(bytes, image.Caps.default())? } catch {
-                    e => fail Failure { message: "$src: ${image_message(e)}" },
-                }
-                let have = raw.h.to_f64() / raw.w.to_f64()
-                let want = d.height.to_f64() / d.width.to_f64()
-                if std.f64.abs(have / want - 1.0) > 0.05 {
-                    std.sys.Stdio.eprintln("warning: $src has a different shape than ${d.label}")
-                }
-                let pic = try { compose(scene_for(c, s, d, locale), face, raw)? } catch {
+                let raws = load_sources(s, d, config_path, locale)?
+                let back = load_background(c, s, d, config_path, locale)?
+                let pic = try { compose(scene_for(c, s, d, locale), face, raws, back)? } catch {
                     e => fail Failure { message: "${s.name} ($locale, $id): ${render_message(e)}" },
                 }
                 let png = try { image.png_encode(pic)? } catch {
@@ -179,25 +226,81 @@ pub fn render_all(config_path: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } f
     done
 }
 
-priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError } {
-    let verb = if args.len() > 0 { args[0].clone() } else { "--help" }
-    let path = if args.len() > 1 { args[1].clone() } else { "storeposter.json" }
-    if args.len() > 2 { fail Failure { message: "too many arguments; see `storeposter --help`" } }
+/// Tries everything `render` does short of drawing and returns every problem found.
+pub fn problems_in(c: Config, config_path: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } {
+    let found: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for locale in c.locales {
+        try {
+            let loaded = load_font(c, config_path, locale)?
+            let face = open_face(loaded)?
+            for id in c.devices {
+                let .Some(d) = find_device(id) else { continue }
+                for s in c.shots {
+                    try { let _ = fit_text(scene_for(c, s, d, locale), face)? } catch {
+                        e => {
+                            let line = "${s.name} ($locale, $id): ${text_message(e)}"
+                            if seen.insert(line.clone()) { found.push(line) }
+                        }
+                    }
+                }
+            }
+        } catch {
+            Failure { message } => if seen.insert(message.clone()) { found.push(message.clone()) },
+        }
+        for id in c.devices {
+            let .Some(d) = find_device(id) else { continue }
+            for s in c.shots {
+                try {
+                    let _ = load_sources(s, d, config_path, locale)?
+                    let _ = load_background(c, s, d, config_path, locale)?
+                } catch {
+                    Failure { message } => if seen.insert(message.clone()) { found.push(message.clone()) },
+                }
+            }
+        }
+    }
+    found
+}
+
+priv fn list_devices() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for d in devices() {
+        std.sys.Stdio.write_out("${d.id}  ${d.width} x ${d.height}  ${d.label}\n")?
+        if find_device("${d.id}-landscape") is .Some(t) {
+            std.sys.Stdio.write_out("${t.id}  ${t.width} x ${t.height}  ${t.label}\n")?
+        }
+    }
+}
+
+priv fn run(all: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let verb = if all.len() > 0 { all[0].clone() } else { "--help" }
+    let args: Vec<str> = []
+    let ask: Option<bool> = .None
+    for i in 1..std.num.max(all.len(), 1) {
+        match all[i] {
+            "--defaults" if verb == "init" => { ask = .Some(false) }
+            "--ask" if verb == "init" => { ask = .Some(true) }
+            _ => {
+                if all[i].starts_with("-") {
+                    fail Failure { message: "unknown option \"${all[i]}\"; see `storeposter --help`" }
+                }
+                args.push(all[i].clone())
+            }
+        }
+    }
+    if args.len() > 1 { fail Failure { message: "too many arguments; see `storeposter --help`" } }
+    let path = if args.len() > 0 { args[0].clone() } else { "storeposter.json" }
     match verb {
         "--help" | "-h" | "help" => std.sys.Stdio.write_out(HELP)?,
         "--version" => std.sys.Stdio.write_out("storeposter $VERSION\n")?,
-        "devices" => {
-            for d in devices() {
-                std.sys.Stdio.write_out("${d.id}  ${d.width} x ${d.height}  ${d.label}\n")?
-            }
-        }
-        "init" => {
-            if std.sys.Fs.exists(path)? { fail Failure { message: "$path already exists" } }
-            std.sys.write_text(path, EXAMPLE)?
-            std.sys.Stdio.write_out("wrote $path\n")?
-        }
+        "devices" => list_devices()?,
+        "init" => init(path, ask ?? std.sys.Stdio.is_tty(0))?,
         "check" => {
             let c = load_config(path)?
+            let problems = problems_in(c, path)
+            if problems.len() > 0 {
+                fail Failure { message: "$path has problems:\n  ${std.text.join(problems, "\n  ")}" }
+            }
             let n = c.shots.len() * c.locales.len() * c.devices.len()
             std.sys.Stdio.write_out("$path is fine: $n pictures\n")?
         }

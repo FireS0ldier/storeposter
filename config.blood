@@ -1,31 +1,88 @@
 /// The `storeposter.json` format and its validation.
 namespace storeposter
 
-/// One App Store screenshot size, in pixels (portrait).
+/// One store screenshot size, in pixels.
 pub struct Device {
     pub id: str,
     pub label: str,
     pub width: u32,
     pub height: u32,
-    /// Corner radius of the drawn device, as a share of its width.
+    /// Corner radius of the drawn device, as a share of its short side.
     pub corner: f64,
+    /// Whether raw screenshots of this device always have the shape of the store picture.
+    pub same_shape: bool = true,
 }
 
-/// Every size this version can render.
+pub fn Device.is_landscape(d: Device) -> bool { d.width > d.height }
+
+/// Every size this version can render. All but `mac` also exist as `ID-landscape`.
 pub fn devices() -> Vec<Device> {
     [
         Device { id: "iphone-6.9", label: "iPhone 6.9-inch", width: 1320, height: 2868, corner: 0.145 },
         Device { id: "iphone-6.5", label: "iPhone 6.5-inch", width: 1284, height: 2778, corner: 0.13 },
+        Device { id: "iphone-6.3", label: "iPhone 6.3-inch", width: 1206, height: 2622, corner: 0.145 },
+        Device { id: "iphone-6.1", label: "iPhone 6.1-inch", width: 1170, height: 2532, corner: 0.13 },
+        Device { id: "iphone-5.5", label: "iPhone 5.5-inch", width: 1242, height: 2208, corner: 0.03 },
+        Device { id: "iphone-duo-outer", label: "iPhone Duo, outer display", width: 1398, height: 2034, corner: 0.09 },
+        Device { id: "iphone-duo-inner", label: "iPhone Duo, inner display", width: 2007, height: 2853, corner: 0.06 },
         Device { id: "ipad-13", label: "iPad 13-inch", width: 2064, height: 2752, corner: 0.035 },
+        Device { id: "ipad-11", label: "iPad 11-inch", width: 1668, height: 2420, corner: 0.04 },
+        Device { id: "mac", label: "Mac", width: 2880, height: 1800, corner: 0.03, same_shape: false },
+        Device { id: "play-phone", label: "Google Play phone", width: 1080, height: 1920, corner: 0.1, same_shape: false },
+        Device { id: "play-tablet", label: "Google Play tablet", width: 1440, height: 2560, corner: 0.035, same_shape: false },
     ]
 }
 
-/// Looks up a device by its id.
+/// Looks up a device by its id; `-landscape` turns it on its side.
 pub fn find_device(id: str) -> Option<Device> {
+    let turned = id.ends_with("-landscape")
+    let base = if turned { id.replace("-landscape", "") } else { id.clone() }
     for d in devices() {
-        if d.id == id { return .Some(d.clone()) }
+        if d.id != base { continue }
+        if !turned { return .Some(d.clone()) }
+        if d.is_landscape() || id != "$base-landscape" { return .None }
+        return .Some(Device {
+            id: id.clone(),
+            label: "${d.label}, landscape",
+            width: d.height,
+            height: d.width,
+            corner: d.corner,
+            same_shape: d.same_shape,
+        })
     }
     .None
+}
+
+/// Where the text stands in relation to the device.
+@derive(Copy, Eq, Show)
+pub enum Side { Top, Bottom, Left, Right }
+
+pub fn parse_side(text: str) -> Option<Side> {
+    match text {
+        "top" => .Some(Side.Top),
+        "bottom" => .Some(Side.Bottom),
+        "left" => .Some(Side.Left),
+        "right" => .Some(Side.Right),
+        _ => .None,
+    }
+}
+
+/// The factor for a `text_size` name.
+pub fn parse_text_size(text: str) -> Option<f64> {
+    match text {
+        "small" => .Some(0.8),
+        "medium" => .Some(1.0),
+        "large" => .Some(1.25),
+        _ => .None,
+    }
+}
+
+/// A font for one locale.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct LocaleFont {
+    pub file: str,
+    pub index: Option<u32> = .None,
 }
 
 @derive(std.Json)
@@ -33,13 +90,25 @@ pub fn find_device(id: str) -> Option<Device> {
 pub struct Shot {
     pub name: str,
     /// Path to the raw screenshot; `{locale}` and `{device}` are filled in.
-    pub image: str,
+    pub image: Option<str> = .None,
+    /// Up to three raw screenshots in place of `image`; the first one stands in front.
+    pub images: Option<Vec<str>> = .None,
     pub title: Map<str, str>,
     pub subtitle: Option<Map<str, str>> = .None,
     pub background: Option<Vec<str>> = .None,
+    pub background_image: Option<str> = .None,
+    pub background_dim: Option<f64> = .None,
     pub text_color: Option<str> = .None,
-    /// `top` (default) or `bottom`.
     pub text_position: Option<str> = .None,
+    pub text_size: Option<str> = .None,
+    pub device_color: Option<str> = .None,
+}
+
+/// The raw screenshots of `s`, front one first.
+pub fn Shot.sources(s: Shot) -> Vec<str> {
+    if s.images is .Some(many) { return many.clone() }
+    if s.image is .Some(one) { return [one.clone()] }
+    []
 }
 
 @derive(std.Json)
@@ -48,10 +117,16 @@ pub struct Config {
     pub output: Option<str> = .None,
     pub font: Option<str> = .None,
     pub font_index: Option<u32> = .None,
+    pub locale_fonts: Option<Map<str, LocaleFont>> = .None,
     pub devices: Vec<str>,
     pub locales: Vec<str>,
     pub background: Option<Vec<str>> = .None,
+    pub background_image: Option<str> = .None,
+    pub background_dim: Option<f64> = .None,
     pub text_color: Option<str> = .None,
+    pub text_position: Option<str> = .None,
+    pub text_size: Option<str> = .None,
+    pub device_color: Option<str> = .None,
     pub shots: Vec<Shot>,
 }
 
@@ -90,9 +165,36 @@ priv fn check_colors(where_: str, colors: Vec<str>, mut out: Vec<str>) {
     }
 }
 
-priv fn check_text_color(where_: str, color: Option<str>, mut out: Vec<str>) {
+priv fn check_color(where_: str, color: Option<str>, mut out: Vec<str>) {
     if color is .Some(c) {
         if parse_color(c).is_none() { out.push("$where_: \"$c\" is not a #rrggbb color") }
+    }
+}
+
+/// Checks the choices that exist both for the whole config and for one shot.
+priv fn check_look(
+    where_: str,
+    position: Option<str>,
+    size: Option<str>,
+    dim: Option<f64>,
+    portrait: bool,
+    mut out: Vec<str>,
+) {
+    if position is .Some(p) {
+        match parse_side(p) {
+            .None => out.push("$where_: text_position must be \"top\", \"bottom\", \"left\" or \"right\""),
+            .Some(side) => if portrait && (side == Side.Left || side == Side.Right) {
+                out.push("$where_: text_position \"$p\" needs landscape devices only")
+            },
+        }
+    }
+    if size is .Some(t) {
+        if parse_text_size(t).is_none() {
+            out.push("$where_: text_size must be \"small\", \"medium\" or \"large\"")
+        }
+    }
+    if dim is .Some(v) {
+        if !(v >= 0.0 && v <= 1.0) { out.push("$where_: background_dim must be between 0 and 1") }
     }
 }
 
@@ -102,16 +204,28 @@ pub fn validate(c: Config) -> Vec<str> {
     if c.devices.len() == 0 { out.push("devices: list at least one device") }
     if c.locales.len() == 0 { out.push("locales: list at least one locale") }
     if c.shots.len() == 0 { out.push("shots: list at least one screenshot") }
+    let portrait = false
+    let seen_devices: Set<str> = Set.new()
     for d in c.devices {
-        if find_device(d).is_none() {
+        if !seen_devices.insert(d.clone()) { out.push("devices: \"$d\" is listed twice") }
+        if find_device(d) is .Some(found) {
+            if !found.is_landscape() { portrait = true }
+        } else {
             out.push("devices: unknown device \"$d\" (run `storeposter devices`)")
         }
     }
     for l in c.locales {
         if !safe_name(l) { out.push("locales: \"$l\" is not a usable folder name") }
     }
+    if c.locale_fonts is .Some(fonts) {
+        for l in fonts.keys_view() {
+            if !c.locales.contains(l) { out.push("locale_fonts: \"$l\" is not in locales") }
+        }
+    }
     if c.background is .Some(b) { check_colors("config", b, mut out) }
-    check_text_color("config", c.text_color, mut out)
+    check_color("config", c.text_color, mut out)
+    check_color("config", c.device_color, mut out)
+    check_look("config", c.text_position, c.text_size, c.background_dim, portrait, mut out)
     let seen: Set<str> = Set.new()
     for s in c.shots {
         let name = s.name.clone()
@@ -123,13 +237,16 @@ pub fn validate(c: Config) -> Vec<str> {
                 if !sub.contains(l) { out.push("$name: no subtitle for locale \"$l\"") }
             }
         }
-        if s.background is .Some(b) { check_colors(name, b, mut out) }
-        check_text_color(name, s.text_color, mut out)
-        if s.text_position is .Some(p) {
-            if p != "top" && p != "bottom" {
-                out.push("$name: text_position must be \"top\" or \"bottom\"")
-            }
+        if s.image.is_some() == s.images.is_some() {
+            out.push("$name: give either \"image\" or \"images\"")
+        } else {
+            let n = s.sources().len()
+            if n == 0 || n > 3 { out.push("$name: images needs one to three pictures") }
         }
+        if s.background is .Some(b) { check_colors(name, b, mut out) }
+        check_color(name, s.text_color, mut out)
+        check_color(name, s.device_color, mut out)
+        check_look(name, s.text_position, s.text_size, s.background_dim, portrait, mut out)
     }
     out
 }

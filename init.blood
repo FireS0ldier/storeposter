@@ -1,0 +1,172 @@
+/// The guided `init` command.
+namespace storeposter
+
+/// One screenshot the config should contain.
+pub struct Planned {
+    pub name: str,
+    /// Path pattern relative to the config file.
+    pub image: str,
+    pub title: Map<str, str>,
+}
+
+/// What `init` learned from the user.
+pub struct Answers {
+    pub devices: Vec<str>,
+    pub locales: Vec<str>,
+    pub color: str,
+    pub shots: Vec<Planned>,
+}
+
+/// Reads answers line by line. After the end of the input every answer is the default.
+priv struct Prompt { ask: bool, buffer: std.bytes.Bytes, ended: bool }
+
+priv fn Prompt.line(mut p: Prompt) -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
+    loop {
+        let have = p.buffer.to_str() ?? ""
+        if (try have.find("\n")) is .Ok(end) {
+            p.buffer.clear()
+            p.buffer.push_str(have[end + 1..have.len()])
+            break have[0..end].trim()
+        }
+        if p.ended {
+            p.buffer.clear()
+            break have.trim()
+        }
+        if std.sys.Stdio.read_in(mut p.buffer)? == 0 { p.ended = true }
+    }
+}
+
+priv fn Prompt.question(
+    mut p: Prompt,
+    text: str,
+    fallback: str,
+) -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if !p.ask { return fallback.clone() }
+    std.sys.Stdio.write_out("$text [$fallback]: ")?
+    let answer = p.line()?
+    if p.ended { std.sys.Stdio.write_out("\n")? }
+    if answer.is_empty() { fallback.clone() } else { answer }
+}
+
+/// Splits `a, b c` into its words.
+priv fn words(text: str) -> Vec<str> {
+    [w.trim() for w in text.replace(",", " ").split(" ") if !w.trim().is_empty()]
+}
+
+/// `01-my_page` becomes `My page`.
+pub fn headline_from(name: str) -> str {
+    let clean = name.replace("-", " ").replace("_", " ").trim()
+    let start: u64 = 0
+    while start < clean.len() && (clean.byte(start) == ' ' || (clean.byte(start) >= '0' && clean.byte(start) <= '9')) {
+        start += 1
+    }
+    if start == clean.len() { return "Your headline" }
+    let first = clean.byte(start)
+    if first < 'a' || first > 'z' { return clean[start..clean.len()].clone() }
+    let upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let at = (first - 'a').to_u64()
+    "${upper[at..at + 1]}${clean[start + 1..clean.len()]}"
+}
+
+priv fn quoted(items: Vec<str>) -> str {
+    std.text.join([std.json.encode<str>(i) for i in items], ", ")
+}
+
+/// The config file for `a`.
+pub fn config_text(a: Answers) -> str {
+    let out = "{\n  \"devices\": [${quoted(a.devices)}],\n  \"locales\": [${quoted(a.locales)}],\n"
+    out.push("  \"background\": [${std.json.encode<str>(a.color)}, \"#0f172a\"],\n  \"shots\": [\n")
+    for i in 0..a.shots.len() {
+        out.push("    {\n      \"name\": ${std.json.encode<str>(a.shots[i].name)},\n")
+        out.push("      \"image\": ${std.json.encode<str>(a.shots[i].image)},\n      \"title\": { ")
+        let titles: Vec<str> = []
+        for l in a.locales {
+            titles.push("${std.json.encode<str>(l)}: ${std.json.encode<str>(a.shots[i].title.lookup(l) ?? "")}")
+        }
+        out.push(std.text.join(titles, ", "))
+        out.push(if i + 1 < a.shots.len() { " }\n    },\n" } else { " }\n    }\n" })
+    }
+    out.push("  ]\n}\n")
+    out
+}
+
+/// Names of the PNG files in `dir`, without their ending, sorted.
+priv fn pictures_in(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    for e in std.sys.Fs.list(dir) ?? [] {
+        let end = ".png"
+        if e.name.ends_with(end) && !e.name.starts_with(".") {
+            names.push(e.name[0..e.name.len() - end.len()].clone())
+        }
+    }
+    names.sort()
+    names
+}
+
+/// Asks (or takes the defaults), writes the config to `path` and says what to do next.
+pub fn init(path: str, ask: bool) needs { std.sys.Fs, std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    if std.sys.Fs.exists(path)? { fail Failure { message: "$path already exists" } }
+    let p = Prompt { ask, buffer: std.bytes.Bytes.new(), ended: false }
+    if ask { std.sys.Stdio.write_out("Press Return to take the answer in brackets.\n\n")? }
+
+    let ids = words(p.question("Devices, such as iphone-6.9 ipad-13 mac play-phone", "iphone-6.9")?)
+    for d in ids {
+        if find_device(d).is_none() {
+            fail Failure { message: "unknown device \"$d\"; `storeposter devices` lists all of them" }
+        }
+    }
+    let locales = words(p.question("Languages, such as en de fr", "en")?)
+    for l in locales {
+        if !safe_name(l) { fail Failure { message: "\"$l\" is not a usable language code" } }
+    }
+    let color = p.question("Background color", "#4f46e5")?
+    if parse_color(color).is_none() { fail Failure { message: "\"$color\" is not a #rrggbb color" } }
+
+    let folder = if ids.len() > 1 { "raw/{locale}/{device}" } else { "raw/{locale}" }
+    let first = folder.replace("{locale}", locales[0]).replace("{device}", ids[0])
+    let names = pictures_in(beside(path, first))
+    let found = names.len()
+    if found == 0 {
+        names = words(p.question("Names of your screenshots, such as home search settings", "home")?)
+    } else if ask {
+        std.sys.Stdio.write_out("\nFound $found pictures in $first.\n")?
+    }
+    let shots: Vec<Planned> = []
+    for i in 0..names.len() {
+        let titles: Map<str, str> = Map.new()
+        let last = headline_from(names[i])
+        for l in locales {
+            last = p.question("Headline for ${names[i]} in $l", last)?
+            titles.insert(l.clone(), last.clone())
+        }
+        let number = if i + 1 < 10 { "0${i + 1}" } else { "${i + 1}" }
+        let starts_with_digit = names[i].byte(0) >= '0' && names[i].byte(0) <= '9'
+        shots.push(Planned {
+            name: if starts_with_digit { names[i].clone() } else { "$number-${names[i]}" },
+            image: "$folder/${names[i]}.png",
+            title: move titles,
+        })
+    }
+
+    let text = config_text(Answers { devices: ids.clone(), locales: locales.clone(), color, shots: move shots })
+    std.sys.write_text(path, text)?
+    std.sys.Stdio.write_out("wrote $path\n")?
+    if found == 0 {
+        for l in locales {
+            for d in ids {
+                std.sys.Fs.make_dir_all(beside(path, folder.replace("{locale}", l).replace("{device}", d)))?
+            }
+        }
+        std.sys.Stdio.write_out("\nNext, save your raw screenshots here:\n")?
+        for l in locales {
+            for d in ids {
+                for n in names {
+                    std.sys.Stdio.write_out("  ${folder.replace("{locale}", l).replace("{device}", d)}/$n.png\n")?
+                }
+            }
+        }
+        std.sys.Stdio.write_out("From the iOS simulator: xcrun simctl io booted screenshot FILE\n")?
+    }
+    let which = if path == "storeposter.json" { "" } else { " $path" }
+    std.sys.Stdio.write_out("\nThen run:\n  storeposter check$which\n  storeposter render$which\n")?
+}

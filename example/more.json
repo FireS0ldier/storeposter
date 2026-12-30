@@ -1,0 +1,24 @@
+{
+  "output": "out-more",
+  "devices": ["iphone-6.9-landscape"],
+  "locales": ["en"],
+  "text_size": "large",
+  "shots": [
+    {
+      "name": "01-beside",
+      "image": "raw/{locale}/iphone-6.9/list.png",
+      "title": { "en": "Your day at a glance" },
+      "subtitle": { "en": "Five small habits are enough" },
+      "background_image": "backdrop.png",
+      "background_dim": 0.25
+    },
+    {
+      "name": "02-three",
+      "images": ["raw/{locale}/iphone-6.9/chart.png", "raw/{locale}/iphone-6.9/list.png", "raw/de/iphone-6.9/chart.png"],
+      "title": { "en": "See how far you have come" },
+      "text_position": "right",
+      "background": ["#f59e0b", "#b45309"],
+      "device_color": "#fafaf9"
+    }
+  ]
+}
