@@ -1,6 +1,7 @@
 #!/bin/sh
 # End-to-end checks against a built binary: tools/e2e.sh dist/storeposter
 set -eu
+umask 022
 bin=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
@@ -87,6 +88,9 @@ if "$bin" init new.json > /dev/null 2>&1; then echo "FAIL init overwrote a file"
 
 cfg '' "$raw" 'Größe: ÄÖÜß & <b>"' | sed 's/<b>"/<b>/' > ok.json
 "$bin" render ok.json > /dev/null
+mode=$(ls -l out/en/iphone-6.9/a.png | cut -c1-10)
+passes "pictures are readable for everyone" is "$mode" "-rw-r--r--"
+passes "no temporary files stay behind" is "$(find out -name '*.part')" ""
 passes "1320 x 2868, opaque RGB" is "$(header out/en/iphone-6.9/a.png)" "0000052800000b340802"
 cp out/en/iphone-6.9/a.png first.png
 "$bin" render ok.json > /dev/null

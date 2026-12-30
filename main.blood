@@ -64,6 +64,18 @@ pub fn load_config(path: str) -> Config needs { std.sys.Fs } fails { Failure } {
     c
 }
 
+/// Writes `bytes` to `path` in one step. `std.sys.Fs.write` would leave the file readable by its
+/// owner only; this one follows the umask, like other programs do.
+priv fn save(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let part = "$path.part"
+    {
+        let fd: std.os.Fd = std.sys.Fs.open(part, std.sys.OpenHow.Truncate)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, bytes)?
+    }
+    std.sys.Fs.rename(part, path)?
+}
+
 priv fn beside(config_path: str, p: str) -> str {
     if p.starts_with("/") { return p.clone() }
     let dir = std.path.parent(config_path) ?? ""
@@ -217,7 +229,7 @@ pub fn render_all(config_path: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } f
                     e => fail Failure { message: "${s.name}: ${image_message(e)}" },
                 }
                 let target = "$dir/${s.name}.png"
-                std.sys.Fs.write(target, png)?
+                save(target, png)?
                 std.sys.Stdio.write_out("$target\n")?
                 done += 1
             }
