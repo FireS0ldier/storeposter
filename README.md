@@ -1,5 +1,7 @@
 # StorePoster
 
+[![BloodPkg](https://bloodpkg.org/badge/fires0ldier/storeposter.svg)](https://bloodpkg.org/pkg/fires0ldier/storeposter/)
+
 App Store and Google Play screenshots from the command line. You give it raw simulator screenshots and one JSON file. It draws the background, the headline and a device around each one, in every size and language you list.
 
 ![Four finished screenshots: three for iPhone, one of them with two devices, and one for iPad](docs/example.png)
