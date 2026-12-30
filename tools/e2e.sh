@@ -40,7 +40,10 @@ refuses "missing background picture" "nobg.png: not found" "$(cfg '"background_i
 refuses "missing locale font" "nope.ttf" "$(cfg '"locale_fonts":{"en":{"file":"nope.ttf"}},' "$raw" Hi)"
 
 # passes NAME CONDITION...
-passes() { name=$1; shift; if "$@"; then echo "ok   $name"; else echo "FAIL $name"; fails=$((fails + 1)); fi; }
+passes() {
+  name=$1; shift
+  if "$@"; then printf "ok   %s\n" "$name"; else printf "FAIL %s\n" "$name"; fails=$((fails + 1)); fi
+}
 # Width, height, bit depth 8 and color type 2 (RGB, no alpha) in the PNG header.
 header() { od -An -tx1 -j16 -N10 "$1" | tr -d ' \n'; }
 is() { [ "$1" = "$2" ] || { echo "     got $1, expected $2"; false; }; }
@@ -70,6 +73,13 @@ printf '{"devices":["iphone-6.9-landscape","mac"],"locales":["en"],"text_size":"
 "$bin" render all.json > /dev/null 2>&1
 passes "2868 x 1320 with every choice" is "$(header out/en/iphone-6.9-landscape/a.png)" "00000b34000005280802"
 passes "2880 x 1800 with every choice" is "$(header out/en/mac/a.png)" "00000b40000007080802"
+
+# Odd answers to init end in a message, not in a crash.
+for answers in ',\n' '\n,\n' '\n\n\n,\n' '\n\n\na/b\n' 'nokia\n' '\n\nred\n'; do
+  code=0; out=$(printf "$answers" | "$bin" init --ask odd.json 2>&1) || code=$?
+  passes "init refuses $answers" is "$code" 1
+  passes "  and writes nothing" test ! -e odd.json
+done
 
 "$bin" init --defaults new.json > /dev/null
 passes "init without questions" has "$(cat new.json)" '"iphone-6.9"'

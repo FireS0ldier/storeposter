@@ -110,12 +110,14 @@ pub fn init(path: str, ask: bool) needs { std.sys.Fs, std.sys.Stdio } fails { Fa
     if ask { std.sys.Stdio.write_out("Press Return to take the answer in brackets.\n\n")? }
 
     let ids = words(p.question("Devices, such as iphone-6.9 ipad-13 mac play-phone", "iphone-6.9")?)
+    if ids.len() == 0 { fail Failure { message: "name at least one device" } }
     for d in ids {
         if find_device(d).is_none() {
             fail Failure { message: "unknown device \"$d\"; `storeposter devices` lists all of them" }
         }
     }
     let locales = words(p.question("Languages, such as en de fr", "en")?)
+    if locales.len() == 0 { fail Failure { message: "name at least one language" } }
     for l in locales {
         if !safe_name(l) { fail Failure { message: "\"$l\" is not a usable language code" } }
     }
@@ -131,8 +133,10 @@ pub fn init(path: str, ask: bool) needs { std.sys.Fs, std.sys.Stdio } fails { Fa
     } else if ask {
         std.sys.Stdio.write_out("\nFound $found pictures in $first.\n")?
     }
+    if names.len() == 0 { fail Failure { message: "name at least one screenshot" } }
     let shots: Vec<Planned> = []
     for i in 0..names.len() {
+        if !safe_name(names[i]) { fail Failure { message: "\"${names[i]}\" is not a usable file name" } }
         let titles: Map<str, str> = Map.new()
         let last = headline_from(names[i])
         for l in locales {
