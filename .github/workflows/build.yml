@@ -1,0 +1,82 @@
+# Checks, builds and tests every platform. Used by ci.yml and release.yml.
+name: Build
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, name: macos-arm64 }
+          # Blood needs Clang 16 or newer, which Ubuntu 22.04 doesn't have.
+          - { os: ubuntu-24.04, name: linux-x86_64 }
+          - { os: ubuntu-24.04-arm, name: linux-arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version 0.0.26
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Install a default font
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -qy fonts-dejavu-core
+      - run: blood pkg fetch
+      - run: blood check
+      - run: blood lint
+      - run: blood test
+      - run: mkdir -p dist && blood build storeposter.main -o dist/storeposter
+      - run: tools/e2e.sh dist/storeposter
+      - name: Show the oldest usable glibc
+        if: runner.os == 'Linux'
+        run: objdump -T dist/storeposter | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -1
+      - name: Pack
+        run: |
+          dir=storeposter-${{ matrix.name }}
+          mkdir "$dir"
+          cp dist/storeposter README.md LICENSE "$dir/"
+          tar -czf "$dir.tar.gz" "$dir"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: storeposter-${{ matrix.name }}
+          path: storeposter-${{ matrix.name }}.tar.gz
+          if-no-files-found: error
+
+  # The packed Linux binary on other distributions, without Blood.
+  distributions:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: "debian:12-slim", font: "apt-get update -q && apt-get install -qy fonts-dejavu-core" }
+          - { image: "fedora:latest", font: "dnf install -qy dejavu-sans-fonts" }
+          - { image: "archlinux:latest", font: "pacman -Sy --noconfirm ttf-dejavu" }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: storeposter-linux-x86_64
+      - run: tar -xzf storeposter-linux-x86_64.tar.gz
+      - name: Explain a missing font, then render with the distribution's own
+        run: |
+          docker run --rm -v "$PWD:/w" -w /w ${{ matrix.image }} sh -euc '
+            bin=storeposter-linux-x86_64/storeposter
+            out=$($bin render example/storeposter.json 2>&1) && { echo "rendered without a font?"; exit 1; }
+            case "$out" in *"no default font found"*) echo "ok: $out" ;; *) echo "$out"; exit 1 ;; esac
+            { ${{ matrix.font }}; } > /dev/null 2>&1
+            $bin render example/storeposter.json'
+      - name: Keep the pictures for a look
+        if: startsWith(matrix.image, 'debian')
+        uses: actions/upload-artifact@v7
+        with:
+          name: pictures-from-linux
+          path: example/out/*/iphone-6.9/*.png
+          retention-days: 3

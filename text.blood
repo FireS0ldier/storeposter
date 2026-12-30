@@ -4,6 +4,8 @@ namespace storeposter
 /// Text that cannot be drawn with the chosen font.
 pub enum TextError {
     MissingGlyph { ch: str },
+    /// The character needs a feature this program lacks, so it would be drawn wrongly.
+    Unsupported { ch: str, why: str },
     TooLong { text: str },
     Font { message: str },
 }
@@ -64,9 +66,64 @@ impl text.font.OutlineSink for PathSink {
 
 priv fn glyph(face: text.font.Face, cp: u32) -> text.font.GlyphId fails { TextError } {
     if face.glyph_id(cp) is .Some(g) { return g }
+    fail TextError.MissingGlyph { ch: describe(cp) }
+}
+
+priv fn within(cp: u32, low: u32, high: u32) -> bool { cp >= low && cp <= high }
+
+/// Why `cp` cannot be drawn correctly by placing one glyph after the other, or `None` if it can.
+pub fn unsupported(cp: u32) -> Option<str> {
+    // Hebrew, Arabic, Syriac, Thaana, N'Ko and their neighbors, then the forms and planes above.
+    if within(cp, 0x0590, 0x08FF) || within(cp, 0xFB1D, 0xFDFF) || within(cp, 0xFE70, 0xFEFC)
+        || within(cp, 0x10800, 0x10FFF) || within(cp, 0x1E800, 0x1EFFF) {
+        return .Some("right-to-left writing is not supported")
+    }
+    // Indic scripts, Thai, Lao, Tibetan, Myanmar, Hangul parts, Khmer, Mongolian and relatives.
+    if within(cp, 0x0900, 0x109F) || within(cp, 0x1100, 0x11FF) || within(cp, 0x1700, 0x18AF)
+        || within(cp, 0x1900, 0x1AAF) || within(cp, 0x1B00, 0x1C4F) || within(cp, 0x1CD0, 0x1CFF)
+        || within(cp, 0xA800, 0xA82F) || within(cp, 0xA840, 0xAAFF) || within(cp, 0xABC0, 0xABFF)
+        || within(cp, 0xD7B0, 0xD7FF) || within(cp, 0x11000, 0x11FFF) {
+        return .Some("this script needs text shaping, which is not supported")
+    }
+    if within(cp, 0x0300, 0x036F) || within(cp, 0x1AB0, 0x1AFF) || within(cp, 0x1DC0, 0x1DFF)
+        || within(cp, 0x20D0, 0x20FF) || within(cp, 0x3099, 0x309A) || within(cp, 0xFE20, 0xFE2F) {
+        return .Some("it is a separate accent mark; type the letter and its accent as one character")
+    }
+    if cp == 0x00AD || within(cp, 0x200B, 0x200F) || within(cp, 0x202A, 0x202E)
+        || within(cp, 0x2060, 0x206F) || within(cp, 0xFE00, 0xFE0F) || cp == 0xFEFF
+        || within(cp, 0xE0000, 0xE01EF) {
+        return .Some("it is an invisible control character; remove it")
+    }
+    .None
+}
+
+/// A visible name for `cp`: the character itself, or its number when there is nothing to see.
+priv fn describe(cp: u32) -> str {
+    let hidden = cp < 0x20 || cp == 0x00AD || within(cp, 0x0300, 0x036F) || within(cp, 0x200B, 0x206F)
+        || within(cp, 0xFE00, 0xFE0F) || cp == 0xFEFF
+    if hidden {
+        let digits = "0123456789ABCDEF"
+        let out = "U+"
+        for i in 0u32..4 {
+            let d = ((cp >> (12 - i * 4)) & 15).to_u64()
+            out.push(digits[d..d + 1])
+        }
+        return out
+    }
     let ch = ""
     if std.text.Char.check(cp) is .Some(c) { std.text.push_char(mut ch, c) }
-    fail TextError.MissingGlyph { ch }
+    ch
+}
+
+/// Fails on the first character of `text` that `face` would draw wrongly or not at all.
+pub fn check_text(face: text.font.Face, text: str) fails { TextError } {
+    for line in text.lines() {
+        for c in line.chars() {
+            let cp: u32 = c
+            if unsupported(cp) is .Some(why) { fail TextError.Unsupported { ch: describe(cp), why } }
+            let _ = glyph(face, cp)?
+        }
+    }
 }
 
 /// Width of `line` in pixels at `size` pixels per em.
@@ -83,17 +140,56 @@ pub fn measure(face: text.font.Face, line: str, size: f64) -> f64 fails { TextEr
     units.to_f64() * size / face.metrics().units_per_em.to_f64()
 }
 
-/// Greedy wrapping at spaces; `\n` forces a break.
+/// Chinese and Japanese characters, which allow a line break without a space.
+priv fn breaks_freely(cp: u32) -> bool {
+    within(cp, 0x3001, 0x30FF) || within(cp, 0x3400, 0x4DBF) || within(cp, 0x4E00, 0x9FFF)
+        || within(cp, 0xF900, 0xFAFF) || within(cp, 0xFF01, 0xFF60) || within(cp, 0x20000, 0x3FFFF)
+}
+
+/// Characters that must not begin a line.
+const NOT_FIRST: str = "、。，．・：；？！）」』】〕〉》］｝ー々ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮ,.:;?!)]}%"
+/// Characters that must not end a line.
+const NOT_LAST: str = "（「『【〔〈《［｛([{"
+
+priv struct Piece { text: str, spaced: bool }
+
+/// Splits a paragraph where a line may break: at spaces and between CJK characters.
+priv fn pieces(para: str) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    for word in para.split(" ") {
+        if word.is_empty() { continue }
+        let current = ""
+        let spaced = true
+        let prev: u32 = 0
+        let glued = false
+        for c in word.chars() {
+            let cp: u32 = c
+            let ch = describe(cp)
+            let free = breaks_freely(cp) || breaks_freely(prev)
+            if !current.is_empty() && free && !glued && !NOT_FIRST.contains(ch) {
+                out.push(Piece { text: current.clone(), spaced })
+                current = ""
+                spaced = false
+            }
+            current.push(ch)
+            glued = NOT_LAST.contains(ch)
+            prev = cp
+        }
+        out.push(Piece { text: current.clone(), spaced })
+    }
+    out
+}
+
+/// Greedy wrapping at spaces and between CJK characters; `\n` forces a break.
 pub fn wrap(face: text.font.Face, text: str, size: f64, width: f64) -> Vec<str> fails { TextError } {
     let out: Vec<str> = []
     for para in text.lines() {
         let line = ""
-        for word in para.split(" ") {
-            if word.is_empty() { continue }
-            let next = if line.is_empty() { word.clone() } else { "$line $word" }
+        for p in pieces(para) {
+            let next = if line.is_empty() { p.text.clone() } else if p.spaced { "$line ${p.text}" } else { "$line${p.text}" }
             if !line.is_empty() && measure(face, next, size)? > width {
                 out.push(line.clone())
-                line = word.clone()
+                line = p.text.clone()
             } else {
                 line = next.clone()
             }
@@ -153,18 +249,18 @@ pub fn fit(
     fail TextError.TooLong { text: text.clone() }
 }
 
-/// SVG path data for `line`, centered on `center_x` with its baseline at `y`.
+/// SVG path data for `line` with its left edge at `x` and its baseline at `y`.
 pub fn line_path(
     face: text.font.Face,
     line: str,
     size: f64,
-    center_x: f64,
+    x: f64,
     y: f64,
 ) -> str fails { TextError } {
     let scale = size / face.metrics().units_per_em.to_f64()
     let sink = PathSink {
         out: std.bytes.Bytes.new(),
-        x: center_x - measure(face, line, size)? / 2.0,
+        x,
         y,
         scale,
     }

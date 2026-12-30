@@ -54,6 +54,17 @@ struct ChartScreen: View {
     }
 }
 
+struct Backdrop: View {
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [.pink, .purple, .indigo], startPoint: .topLeading, endPoint: .bottomTrailing)
+            ForEach(0..<6) { i in
+                Circle().stroke(.white.opacity(0.18), lineWidth: 26).frame(width: 180 + CGFloat(i) * 190)
+            }.offset(x: 290, y: 60)
+        }
+    }
+}
+
 @MainActor func save<V: View>(_ v: V, _ size: CGSize, _ scale: CGFloat, _ path: String) {
     let r = ImageRenderer(content: v.frame(width: size.width, height: size.height).environment(\.colorScheme, .light))
     r.scale = scale
@@ -62,6 +73,7 @@ struct ChartScreen: View {
     try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: path))
 }
 await MainActor.run {
+    save(Backdrop(), CGSize(width: 1434, height: 660), 0.6, "example/backdrop.png")
     for l in ["en", "de"] {
         for (id, size, scale) in [("iphone-6.9", CGSize(width: 440, height: 956), 3.0), ("ipad-13", CGSize(width: 1032, height: 1376), 2.0)] {
             save(ListScreen(l: l), size, scale, "example/raw/\(l)/\(id)/list.png")
